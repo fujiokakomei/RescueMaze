@@ -1,0 +1,16 @@
+{
+  "name": "RcjMazeMapping",
+  "version": "2.1.0",
+  "description": "RCJ Rescue Maze (Eltanin 2026) のマッピングと探索。固定サイズのメモリだけで動き、ヒープを使わない",
+  "keywords": "robocup, rcj, maze, mapping, dijkstra",
+  "frameworks": "*",
+  "platforms": "*",
+  "headers": ["Mapping.hpp", "Explorer.hpp"],
+  "build": {
+    "srcDir": "src",
+    "includeDir": "src"
+  },
+  "export": {
+    "exclude": [".pio", "test", "examples"]
+  }
+}

@@ -1,0 +1,4 @@
+.pio/
+.vscode/
+.DS_Store
+teensy/test_host/build/
