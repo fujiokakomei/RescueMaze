@@ -40,30 +40,32 @@ constexpr uint32_t kLidarBaud = 230400;
 constexpr int kLidarMotorEnablePin = -1; // M_EN を Teensy でつなぐときだけ。-1 = 使わない
 
 // ---- カラーセンサー: 浜松ホトニクス S9706（デジタル 12bit RGB）----
-constexpr int kColorRangePin = 2;  // Range: HIGH = 高感度
-constexpr int kColorGatePin = 3;   // Gate:  HIGH の間が積分時間
-constexpr int kColorClockPin = 4;  // CK
-constexpr int kColorDataPin = 5;   // Dout
-constexpr int kColorLedPin = 40;   // 床を照らす LED（-1 = なし）
+constexpr int kColorRangePin = 27;  // Range: HIGH = 高感度
+constexpr int kColorGatePin = 25;   // Gate:  HIGH の間が積分時間
+constexpr int kColorClockPin = 26;  // CK
+constexpr int kColorDataPin = 24;   // Dout
+
+// ---- 床を照らす LED: WS2812B（DIN を 1 本つなぐ。色と数は下の kFloorLedColors）----
+constexpr int kFloorLedPin = 12;   // DIN（-1 = なし）
 
 // ---- UnitV x2 ----（Serial3: 右, Serial5: 左。HardwareConfig.hpp）
 
 // ---- BNO055 ---- Wire1 (SDA1 = 17, SCL1 = 16)。見つからなければ Wire (SDA = 18, SCL = 19)
 
 // ---- レスキューキット（サーボ）と LED ----
-constexpr int kRightKitServoPin = 22;
-constexpr int kLeftKitServoPin = 23;
+constexpr int kRightKitServoPin = 23;
+constexpr int kLeftKitServoPin = 22;
 constexpr int kRightKitIdleAngle = 135;
 constexpr int kRightKitDeployAngle = 180;
 constexpr int kLeftKitIdleAngle = 45;
 constexpr int kLeftKitDeployAngle = 0;
-constexpr int kKitsPerSide = 6;
-constexpr int kIndicatorLedPin = 32; // 被災者を見つけたときに点滅させる LED
+constexpr int kKitsPerSide = 4;
+constexpr int kIndicatorLedPin = 3; // 被災者を見つけたときに点滅させる LED
 
 // ---- ボタン ----
-constexpr int kStartButtonPin = 37; // スタート / LoP の一時停止 / 再開
-constexpr int kSpare1ButtonPin = 36;
-constexpr int kSpare2ButtonPin = 33;
+constexpr int kStartButtonPin = 7; // スタート / LoP の一時停止 / 再開
+constexpr int kSpare1ButtonPin = 8;
+constexpr int kSpare2ButtonPin = 9;
 
 // =====================================================================
 // 迷路
@@ -132,6 +134,22 @@ constexpr float kScanMaxHeightMm = 145.0f;
 constexpr float kColorSensorForwardMm = 80.0f; // 機体中心から前に
 constexpr bool kColorHighRange = true;
 constexpr uint32_t kColorIntegrationUs = 3000;
+
+// ---- 床を照らす WS2812B の色 ----
+// 1 行が LED 1 個（DIN に近いほうから）。並べた数が LED の数になる
+// R, G, B はそれぞれ 0〜255（0 = 消灯、255 = いちばん明るい）
+// 色や明るさを変えたら、color_test で白の基準（kDefaultWhite*）と床の色のしきい値を測り直す
+struct LedColor
+{
+    uint8_t r;
+    uint8_t g;
+    uint8_t b;
+};
+constexpr LedColor kFloorLedColors[] = {
+    {255, 255, 255},
+    {255, 255, 255},
+};
+constexpr int kFloorLedCount = sizeof(kFloorLedColors) / sizeof(kFloorLedColors[0]);
 
 // ---- カメラ（UnitV）----
 constexpr float kCameraLateralMm = 80.0f; // 機体中心から左右に

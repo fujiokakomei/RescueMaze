@@ -18,7 +18,7 @@
 | マイコン | Teensy 4.1 | |
 | 駆動 | Feetech STS3020 x4、直径 78 mm のタイヤを直付け | SCS/STS 用インターフェース回路（MAX3485・2SA1015 で送受信を自動で切り替え、3.3V）経由で Serial1（TX1 = 1 → TXD, RX1 = 0 ← RXD）, 1 Mbps。切り替えピンは使わない（`kServoLink = AutoDirection`）。ID 1 右前, 2 右後, 3 左後, 4 左前 |
 | LiDAR | YDLIDAR T-mini Pro（機体中心の 50 mm 後ろ、高さ 110 mm） | Serial8（RX8 = 34, TX8 = 35）, 230400 bps |
-| カラーセンサー | 浜松ホトニクス S9706（機体の前、中心から 80 mm） | Range 2, Gate 3, CK 4, Dout 5, LED 40 |
+| カラーセンサー | 浜松ホトニクス S9706（機体の前、中心から 80 mm） | Range 2, Gate 3, CK 4, Dout 5。床を照らす WS2812B x2 の DIN 40（色は `Config.hpp` の `kFloorLedColors`） |
 | IMU | BNO055（IMUPLUS） | Wire1（なければ Wire） |
 | カメラ | UnitV x2（右・左） | Serial3（右）, Serial5（左）, 115200 bps |
 | キット | サーボ x2（右 22, 左 23）、各 6 個 | |
