@@ -7,7 +7,11 @@
 //   3. CK を 36 回パルスさせて Dout から R, G, B（各 12bit, LSB から）を読む
 //
 // update() を呼ぶたびに、積分時間がたっていれば読み出して次の積分を始める（待たない）。
+//
+// 床は WS2812B（Config.hpp の kFloorLedPin, kFloorLedColors）で照らす。
+// WS2812B に色を送る間（2 個で約 60 µs）は割り込みが止まるので、setLed() は走行中に何度も呼ばない。
 
+#include <Adafruit_NeoPixel.h>
 #include <Arduino.h>
 
 #include "../core/FloorColor.hpp"
@@ -23,12 +27,14 @@ public:
     bool update();
     const color::Rgb &latest() const { return latest_; }
     uint32_t samples() const { return samples_; }
+    // true: Config.hpp の kFloorLedColors の色で照らす、false: 消す
     void setLed(bool on);
 
 private:
     void startIntegration();
     uint16_t shiftIn12();
 
+    Adafruit_NeoPixel floorLeds_;
     color::Rgb latest_;
     uint32_t integrationStartUs_ = 0;
     uint32_t samples_ = 0;

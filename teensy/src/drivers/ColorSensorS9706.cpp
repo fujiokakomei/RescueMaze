@@ -14,9 +14,12 @@ void ColorSensorS9706::begin()
     digitalWriteFast(cfg::kColorRangePin, cfg::kColorHighRange ? HIGH : LOW);
     digitalWriteFast(cfg::kColorGatePin, LOW);
     digitalWriteFast(cfg::kColorClockPin, LOW);
-    if (cfg::kColorLedPin >= 0)
+    if (cfg::kFloorLedPin >= 0)
     {
-        pinMode(cfg::kColorLedPin, OUTPUT);
+        floorLeds_.updateType(NEO_GRB + NEO_KHZ800); // WS2812B は G, R, B の順で送る
+        floorLeds_.updateLength(cfg::kFloorLedCount);
+        floorLeds_.setPin(static_cast<uint8_t>(cfg::kFloorLedPin));
+        floorLeds_.begin();
     }
     setLed(true);
     delay(2);
@@ -25,10 +28,23 @@ void ColorSensorS9706::begin()
 
 void ColorSensorS9706::setLed(bool on)
 {
-    if (cfg::kColorLedPin >= 0)
+    if (cfg::kFloorLedPin < 0)
     {
-        digitalWriteFast(cfg::kColorLedPin, on ? HIGH : LOW);
+        return;
     }
+    for (int i = 0; i < cfg::kFloorLedCount; i++)
+    {
+        const cfg::LedColor &c = cfg::kFloorLedColors[i];
+        if (on)
+        {
+            floorLeds_.setPixelColor(i, c.r, c.g, c.b);
+        }
+        else
+        {
+            floorLeds_.setPixelColor(i, 0, 0, 0);
+        }
+    }
+    floorLeds_.show();
 }
 
 void ColorSensorS9706::startIntegration()
