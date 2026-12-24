@@ -53,7 +53,7 @@ constexpr int kFloorLedPin = 12;   // DIN（-1 = なし）
 // ---- BNO055 ---- Wire1 (SDA1 = 17, SCL1 = 16)。見つからなければ Wire (SDA = 18, SCL = 19)
 
 // ---- レスキューキット（サーボ）と LED ----
-constexpr int kRightKitServoPin = 23;
+constexpr int kRightKitServoPin = 0;
 constexpr int kLeftKitServoPin = 22;
 constexpr int kRightKitIdleAngle = 135;
 constexpr int kRightKitDeployAngle = 180;
@@ -63,9 +63,9 @@ constexpr int kKitsPerSide = 4;
 constexpr int kIndicatorLedPin = 3; // 被災者を見つけたときに点滅させる LED
 
 // ---- ボタン ----
-constexpr int kStartButtonPin = 7; // スタート / LoP の一時停止 / 再開
-constexpr int kSpare1ButtonPin = 8;
-constexpr int kSpare2ButtonPin = 9;
+constexpr int kStartButtonPin = 9; // スタート / LoP の一時停止 / 再開
+constexpr int kSpare1ButtonPin = 10;
+constexpr int kSpare2ButtonPin = 11;
 
 // =====================================================================
 // 迷路
