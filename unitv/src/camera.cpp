@@ -7,6 +7,7 @@
 extern "C" {
 #include <dvp.h>
 #include <fpioa.h>
+#include <i2c.h>
 #include <plic.h>
 #include <sleep.h>
 #include <sysctl.h>
@@ -14,8 +15,12 @@ extern "C" {
 
 namespace
 {
-// OV7740 の SCCB アドレス（8bit 表記。7bit では 0x21）とチップID (PIDH, PIDL)
-constexpr uint8_t kSccbAddress = 0x42;
+// OV7740 の SCCB アドレス（7bit）とチップID (PIDH, PIDL)。
+// レジスタの読み書きは K210 のハードウェア I2C2 (100kHz) で行う（MaixPy の既定と同じ）。
+// DVP 内蔵の SCCB は UnitV では正しく読めなかった（ID が fef9 になる）ので使わない。
+constexpr i2c_device_number_t kSccbI2c = I2C_DEVICE_2;
+constexpr uint8_t kSccbAddress = 0x21;
+constexpr uint32_t kSccbHz = 100000;
 constexpr uint16_t kOv7740Id = 0x7742;
 // MaixPy が OV7740 に使う XCLK
 constexpr uint32_t kXclkHz = 22000000;
@@ -72,15 +77,24 @@ int onDvpInterrupt(void *)
     return 0;
 }
 
-void sccbWrite(uint8_t reg, uint8_t value)
+bool sccbWrite(uint8_t reg, uint8_t value)
 {
-    dvp_sccb_send_data(kSccbAddress, reg, value);
+    const uint8_t data[2] = {reg, value};
+    const bool ok = i2c_send_data(kSccbI2c, data, sizeof(data)) == 0;
     usleep(100);
+    return ok;
 }
 
+// SCCB はリピーテッドスタートを使わないので、レジスタ番号の書き込みと読み出しを別のやりとりにする
 uint8_t sccbRead(uint8_t reg)
 {
-    return dvp_sccb_receive_data(kSccbAddress, reg);
+    uint8_t value = 0xFF;
+    if (i2c_send_data(kSccbI2c, &reg, 1) != 0)
+    {
+        return 0xFF;
+    }
+    i2c_recv_data(kSccbI2c, nullptr, 0, &value, 1);
+    return value;
 }
 
 uint16_t readChipId()
@@ -152,18 +166,21 @@ bool Camera::probe()
 
 bool Camera::writeRegisters()
 {
+    bool ok = true;
     // ソフトウェアリセット
-    sccbWrite(0x12, 0x80);
+    ok &= sccbWrite(0x12, 0x80);
     msleep(10);
     for (const auto &reg : kDefaultRegs)
     {
-        sccbWrite(reg[0], reg[1]);
+        ok &= sccbWrite(reg[0], reg[1]);
     }
     // set_framesize(QVGA)（MaixPy と同じく既定値と同じ値をもう一度書く）
-    sccbWrite(0x31, 0x50);
-    sccbWrite(0x32, 0x78);
-    sccbWrite(0x82, 0x3F);
-    return true;
+    ok &= sccbWrite(0x31, 0x50);
+    ok &= sccbWrite(0x32, 0x78);
+    ok &= sccbWrite(0x82, 0x3F);
+    // 書けたか確かめる（出力サイズのレジスタ）
+    ok &= sccbRead(0x31) == 0x50 && sccbRead(0x32) == 0x78;
+    return ok;
 }
 
 bool Camera::begin(char *err, size_t errLength)
@@ -174,13 +191,14 @@ bool Camera::begin(char *err, size_t errLength)
     fpioa_set_function(kPinPwdn, FUNC_CMOS_PWDN);
     fpioa_set_function(kPinVsync, FUNC_CMOS_VSYNC);
     fpioa_set_function(kPinRst, FUNC_CMOS_RST);
-    fpioa_set_function(kPinSccbScl, FUNC_SCCB_SCLK);
-    fpioa_set_function(kPinSccbSda, FUNC_SCCB_SDA);
+    fpioa_set_function(kPinSccbScl, FUNC_I2C2_SCLK);
+    fpioa_set_function(kPinSccbSda, FUNC_I2C2_SDA);
     // DVP のデータピン (D0-D7) を有効にする
     sysctl_set_spi0_dvp_data(1);
 
     dvp_init(8);
     dvp_set_xclk_rate(kXclkHz);
+    i2c_init(kSccbI2c, kSccbAddress, 7, kSccbHz);
 
     if (!probe())
     {
@@ -193,7 +211,11 @@ bool Camera::begin(char *err, size_t errLength)
         printf("WARN: camera id=%04x (OV7740 is %04x)\n", _chipId, kOv7740Id);
     }
 
-    writeRegisters();
+    if (!writeRegisters())
+    {
+        snprintf(err, errLength, "camera register write failed (id=%04x)", _chipId);
+        return false;
+    }
 
     // 画像バッファ（DMA で書かれるので 128byte 境界に置く）
     const size_t pixels = static_cast<size_t>(kWidth) * kHeight;

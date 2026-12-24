@@ -39,7 +39,7 @@ pio run -e camera_uart_test -t upload
 | ファイル | 用途 | ラベル | MaixHub |
 | --- | --- | --- | --- |
 | `models/model1.kmodel` | モードA: 物体を探す | `ct`, `letter` | model-291041 |
-| `models/model2.kmodel` | モードB: 文字を読む | `3`, `1`, `2` | model-325042 |
+| `models/model2.kmodel` | モードB: 文字を読む | `3`, `1`, `2` | なし（models_remake で学習） |
 
 モデルを入れ替えるときは `models/` のファイルを置き換えて書き込み直します。
 ラベルやアンカーが変わったときは `src/models.hpp` も直してください（MaixHub がモデルと一緒に出す `main.py` の `labels` と `anchors`）。
