@@ -48,6 +48,9 @@ public:
     SearchResult decideReturnMove(MazeMapper &mazeMapper, const RobotPose &robotPose,
                                   const FloorPosition &home = FloorPosition(0, 0, 0)) const;
 
+    // 状態を持たないので何もしない（FornaxExplorer と同じ呼び方にするため）
+    void reset() {}
+
     static SearchResult makeResult(const RobotPose &robotPose, const Step &step);
 };
 

@@ -7,6 +7,7 @@
 #include <stdio.h>
 
 #include "Explorer.hpp"
+#include "FornaxExplorer.hpp"
 #include "MapPrinter.hpp"
 #include "MazeSimulator.hpp"
 
@@ -956,6 +957,182 @@ void test_simulation_stops_before_map_is_full()
     TEST_ASSERT_TRUE(visitedCount() < world.countReachable());
 }
 
+// ---- Fornax（訪問回数・直進優先・行き止まり・フローティングウォール） ------------
+
+namespace
+{
+
+FornaxExplorer fornax; // 約 10 KB なので static に置く
+
+} // namespace
+
+// 訪問回数が同じなら 前 > 左 > 右 > 後
+void test_fornax_goes_straight_then_left()
+{
+    fornax.reset();
+    // (0, 0) で北を向き、前・右・左が開いている → 前
+    assertNext(fornax.decideNextMove(mapper, pose(0, 0, 0, NORTH), walls(false, false, true, false)),
+               SearchMove::Forward, NORTH, 0, 0, 1);
+
+    mapper.clear();
+    fornax.reset();
+    // 前が壁で、右・左が開いている → 左（拡張右手法の Explorer なら右）
+    assertNext(fornax.decideNextMove(mapper, pose(0, 0, 0, NORTH), walls(true, false, true, false)),
+               SearchMove::Left, WEST, 0, -1, 0);
+}
+
+// 行き止まりから戻ったら、行き止まりのタイルは壁とみなし、もう一方の未探索タイルへ
+void test_fornax_dead_end_becomes_wall()
+{
+    fornax.reset();
+    // (0,0) S: 北だけ開いている
+    assertNext(fornax.decideNextMove(mapper, pose(0, 0, 0, NORTH), walls(false, true, true, true)),
+               SearchMove::Forward, NORTH, 0, 0, 1);
+    // (0,1): 北 (0,2) と東 (1,1) が開いている → 直進
+    assertNext(fornax.decideNextMove(mapper, pose(0, 0, 1, NORTH), walls(false, false, false, true)),
+               SearchMove::Forward, NORTH, 0, 0, 2);
+    // (0,2): 行き止まり → 戻る
+    assertNext(fornax.decideNextMove(mapper, pose(0, 0, 2, NORTH), walls(true, true, false, true)),
+               SearchMove::Back, SOUTH, 0, 0, 1);
+    // (0,1) に南向きで戻った: (0,2) は壁とみなされ、未探索の (1,1)（南向きなので左）へ
+    const SearchResult next = fornax.decideNextMove(mapper, pose(0, 0, 1, SOUTH), walls(false, true, false, false));
+    TEST_ASSERT_TRUE(fornax.isVirtualWall(mapper, FloorPosition(0, 0, 2)));
+    TEST_ASSERT_FALSE(fornax.isVirtualWall(mapper, FloorPosition(0, 0, 1)));
+    TEST_ASSERT_EQUAL_INT(2, fornax.visitCount(mapper, FloorPosition(0, 0, 1)));
+    assertNext(next, SearchMove::Left, EAST, 0, 1, 1);
+}
+
+// 記録（未探索タイル）と今いるタイルの最短経路に使われない輪の反対側は、壁とみなす
+void test_fornax_prunes_tiles_off_shortest_paths()
+{
+    fornax.reset();
+    //  (0,2) 未探索
+    //  (0,1) (1,1)
+    //  (0,0) (1,0)   4 つは輪になっている
+    visit(0, 1, 0, false, true, true, false);
+    visit(0, 1, 1, true, true, false, false);
+    visit(0, 0, 1, false, false, false, true);
+    const SearchResult next = fornax.decideNextMove(mapper, pose(0, 0, 0, NORTH), walls(false, false, true, true));
+    TEST_ASSERT_EQUAL_INT(1, fornax.frontierCount());
+    TEST_ASSERT_TRUE(fornax.isVirtualWall(mapper, FloorPosition(0, 1, 0)));
+    TEST_ASSERT_TRUE(fornax.isVirtualWall(mapper, FloorPosition(0, 1, 1)));
+    TEST_ASSERT_FALSE(fornax.isVirtualWall(mapper, FloorPosition(0, 0, 1)));
+    assertNext(next, SearchMove::Forward, NORTH, 0, 0, 1);
+}
+
+// 未探索タイルがなくなったら finished
+void test_fornax_finishes_when_nothing_left()
+{
+    fornax.reset();
+    const SearchResult next = fornax.decideNextMove(mapper, pose(0, 0, 0, NORTH), walls(true, true, true, true));
+    TEST_ASSERT_TRUE(next.finished);
+    TEST_ASSERT_EQUAL_INT(0, fornax.frontierCount());
+}
+
+// 手で書いた迷路（3 階・坂と階段つき）を全部回って帰る
+void test_fornax_simulation_three_floors()
+{
+    const char *const below[] = {
+        "+-+-+-+-+-+-+",
+        "| | | | | | |",
+        "+-+-+-+-+-+-+",
+        "| | | | | | |",
+        "+-+-+-+-+-+ +",
+        "| | | | | |C|",
+        "+-+-+-+-+-+ +",
+        "| | |/ / /  |",
+        "+-+-+-+-+-+ +",
+        "| | | |R    |",
+        "+-+-+-+-+-+-+",
+    };
+    const char *const start[] = {
+        "+-+-+-+-+-+-+",
+        "|      C    |",
+        "+ +-+-+-+-+ +",
+        "|       |   |",
+        "+-+ +-+ +-+ +",
+        "|/|  #|     |",
+        "+ + +-+-+-+ +",
+        "|/|  / / /| |",
+        "+ + +-+-+-+ +",
+        "|S     B    |",
+        "+-+-+-+-+-+-+",
+    };
+    const char *const above[] = {
+        "+-+-+-+-+-+-+",
+        "|    C| | | |",
+        "+ + +-+-+-+-+",
+        "|   | | | | |",
+        "+ +-+-+-+-+-+",
+        "|/| | | | | |",
+        "+ +-+-+-+-+-+",
+        "|/| | | | | |",
+        "+-+-+-+-+-+-+",
+        "| | | | | | |",
+        "+-+-+-+-+-+-+",
+    };
+    const char *const *const floors[] = {below, start, above};
+    const sim::SlopeSpec slopes[] = {
+        {0, 1, 0, NORTH, 1, 2, SlopeKind::Ramp},
+        {2, 1, 0, EAST, -1, 3, SlopeKind::Stairs},
+    };
+    const sim::World world(floors, 3, 11, slopes, 2);
+    const sim::RunResult result = sim::runWith(fornax, world, mapper);
+    assertCompleteRun(world, result, 2);
+}
+
+// ランダムな迷路（輪あり・1〜4 階・坂と階段・黒・赤・青・チェックポイント）を全部回って帰る。
+// 右手法（Explorer）とも比べる
+void test_fornax_simulation_random_mazes()
+{
+    char message[48];
+    long fornaxMoves = 0;
+    long rightHandMoves = 0;
+    int fornaxWins = 0;
+    for (uint32_t seed = 1; seed <= RANDOM_MAZE_COUNT; seed++)
+    {
+        const int floorCount = 1 + static_cast<int>(seed % RandomMaze::kMaxFloors);
+        const int width = 3 + static_cast<int>(seed % 8);
+        const int height = 3 + static_cast<int>((seed * 7) % 8);
+        snprintf(message, sizeof(message), "seed=%lu floors=%d", static_cast<unsigned long>(seed), floorCount);
+
+        const sim::World world = randomMaze.generate(seed, width, height, floorCount, 3, 12);
+        const sim::RunResult result = sim::runWith(fornax, world, mapper, 5000);
+        TEST_ASSERT_TRUE_MESSAGE(result.explored, message);
+        TEST_ASSERT_TRUE_MESSAGE(result.returnedHome, message);
+        TEST_ASSERT_EQUAL_INT_MESSAGE(0, result.crashes, message);
+        TEST_ASSERT_EQUAL_INT_MESSAGE(0, result.wrongArrivals, message);
+        TEST_ASSERT_EQUAL_INT_MESSAGE(mapper.slopeCount(), result.slopeDetections, message);
+        TEST_ASSERT_EQUAL_INT_MESSAGE(world.countReachable(), visitedCount(), message);
+        TEST_ASSERT_FALSE_MESSAGE(mapper.overflowed(), message);
+        TEST_ASSERT_FALSE_MESSAGE(fornax.frontierOverflowed(), message);
+
+        const sim::World again = randomMaze.generate(seed, width, height, floorCount, 3, 12);
+        const sim::RunResult rightHand = sim::run(again, mapper, 5000);
+        fornaxMoves += result.searchMoves + result.returnMoves;
+        rightHandMoves += rightHand.searchMoves + rightHand.returnMoves;
+        fornaxWins += result.searchMoves + result.returnMoves < rightHand.searchMoves + rightHand.returnMoves ? 1 : 0;
+    }
+    printf("  Fornax %ld moves, right hand %ld moves (%d mazes, Fornax shorter in %d)\n", fornaxMoves,
+           rightHandMoves, RANDOM_MAZE_COUNT, fornaxWins);
+}
+
+// 地図に入りきらない広さでも、空きがなくなる前に探索をやめてスタートへ帰る
+void test_fornax_stops_before_map_is_full()
+{
+    if (MazeMapper::kMaxCells >= RandomMaze::kMaxSize * RandomMaze::kMaxSize)
+    {
+        TEST_IGNORE_MESSAGE("RCJ_MAZE_MAX_CELLS is large enough, skipped");
+    }
+    const sim::World world = randomMaze.generate(12345, RandomMaze::kMaxSize, RandomMaze::kMaxSize, 1, 1, 0);
+    const sim::RunResult result = sim::runWith(fornax, world, mapper, 5000);
+    TEST_ASSERT_TRUE(result.explored);
+    TEST_ASSERT_TRUE(result.returnedHome);
+    TEST_ASSERT_EQUAL_INT(0, result.crashes);
+    TEST_ASSERT_EQUAL_INT(0, result.wrongArrivals);
+    TEST_ASSERT_FALSE(mapper.overflowed());
+}
+
 void test_print_map()
 {
     visit(0, 0, 0, false, true, true, true);
@@ -1013,6 +1190,13 @@ int runAllTests()
     RUN_TEST(test_simulation_three_floors_with_long_slope_and_stairs);
     RUN_TEST(test_simulation_random_mazes);
     RUN_TEST(test_simulation_stops_before_map_is_full);
+    RUN_TEST(test_fornax_goes_straight_then_left);
+    RUN_TEST(test_fornax_dead_end_becomes_wall);
+    RUN_TEST(test_fornax_prunes_tiles_off_shortest_paths);
+    RUN_TEST(test_fornax_finishes_when_nothing_left);
+    RUN_TEST(test_fornax_simulation_three_floors);
+    RUN_TEST(test_fornax_simulation_random_mazes);
+    RUN_TEST(test_fornax_stops_before_map_is_full);
     RUN_TEST(test_print_map);
     return UNITY_END();
 }

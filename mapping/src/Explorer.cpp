@@ -42,7 +42,7 @@ SearchResult Explorer::decideNextMove(MazeMapper &mazeMapper, const RobotPose &r
     mazeMapper.updateMap(robotPose, walls);
     const FloorPosition here = robotPose.position();
 
-    // 地図に空きがなければ、ここで探索をやめて帰る
+    // 地図に空きがなければ、探索をやめて帰る
     if (!mazeMapper.canExplore())
     {
         return makeResult(robotPose, Step());

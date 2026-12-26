@@ -276,6 +276,21 @@ constexpr uint32_t kReturnMarginMs = 25000;
 constexpr uint32_t kEstimatedMsPerTile = 3500;
 constexpr uint32_t kBlueWaitMs = 5000;
 
+// 探索のしかた（次の 1 マスの決め方）
+//   RightHand: 右手法 + 隣に未探索がなければ一番近い未探索タイルへ最短経路（mapping/src/Explorer）
+//   Fornax:    note の記事「Fornax 迷路探索アルゴリズム解説」の方式。訪問回数が一番少ない隣へ、同じなら直進優先。
+//              行き止まりと、最短経路に使われないタイルを壁とみなす（mapping/src/FornaxExplorer）
+// 仮想迷路 1000 個の比較（移動 1.8 秒・90 度回転 0.9 秒として）では、Fornax は RightHand より 2〜6% 長く、
+// kFornaxShortcutWhenVisited = true にするとほぼ同じ（0.4〜1% 長い）だった
+enum class ExplorerKind : uint8_t
+{
+    RightHand,
+    Fornax
+};
+constexpr ExplorerKind kExplorer = ExplorerKind::Fornax;
+// Fornax で、隣が全部行ったことのあるタイルなら、一番近い未探索タイルへ最短経路で向かう（記事にない追加）
+constexpr bool kFornaxShortcutWhenVisited = false;
+
 // 地図のずれ
 constexpr int kDriftOwnMismatches = 1;   // 今いるタイルの壁の食い違いがこれ以上
 constexpr int kDriftTotalMismatches = 3; // かつ周りも含めた食い違い（今いるタイルの辺は 2 と数える）がこれ以上ならずれたとみなす

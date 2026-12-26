@@ -18,6 +18,7 @@
 #include "../src/core/VictimRegistry.hpp"
 #include "../src/core/YdlidarParser.hpp"
 #include "Explorer.hpp"
+#include "FornaxExplorer.hpp"
 #include "Mapping.hpp"
 #include "MazeSimulator.hpp"
 
@@ -675,16 +676,17 @@ TEST(map_blocked_and_known_wall)
 }
 
 // =====================================================================
-// LiDAR で壁を見ながら迷路を全部探索して帰る（Explorer との組み合わせ）
+// LiDAR で壁を見ながら迷路を全部探索して帰る（Explorer / FornaxExplorer との組み合わせ）
 // =====================================================================
 
-TEST(explore_maze_with_lidar_walls)
+template <class ExplorerT>
+void exploreWithLidarWalls(ExplorerT &explorer, const char *name)
 {
     const rcj_maze::sim::World world = mazeWorld();
     sim::SimWorld s = simOf(world);
     static rcj_maze::MazeMapper map;
     map.clear();
-    rcj_maze::Explorer explorer;
+    explorer.reset();
     rcj_maze::RobotPose pose;
     scan::Scan &sc = scratchScan();
 
@@ -741,7 +743,19 @@ TEST(explore_maze_with_lidar_walls)
         pose.y = r.nextY;
     }
     CHECK(pose.x == 0 && pose.y == 0);
-    std::printf("    explored %d tiles in %d moves\n", visited, steps);
+    std::printf("    %s: explored %d tiles in %d moves\n", name, visited, steps);
+}
+
+TEST(explore_maze_with_lidar_walls)
+{
+    rcj_maze::Explorer explorer;
+    exploreWithLidarWalls(explorer, "right hand");
+}
+
+TEST(explore_maze_with_lidar_walls_fornax)
+{
+    static rcj_maze::FornaxExplorer fornax;
+    exploreWithLidarWalls(fornax, "Fornax");
 }
 
 int main()

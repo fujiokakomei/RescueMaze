@@ -112,7 +112,8 @@ const FloorPosition exit = mazeMapper.addSlope(robotPose.position(), robotPose.d
 | --- | --- |
 | `src/MazeTypes.hpp` | 方向・座標・`RobotPose`・`Step` |
 | `src/Mapping.hpp`, `src/Mapping.cpp` | 地図（`MazeMapper`）と経路探索 |
-| `src/Explorer.hpp`, `src/Explorer.cpp` | 探索の判断（旧 `SearchApp`）|
+| `src/Explorer.hpp`, `src/Explorer.cpp` | 探索の判断（旧 `SearchApp`）。右手法 + 一番近い未探索タイル |
+| `src/FornaxExplorer.hpp`, `src/FornaxExplorer.cpp` | 探索の判断（note の記事「Fornax 迷路探索アルゴリズム解説」の方式）。`Explorer` と同じ呼び方 |
 | `src/MapPrinter.hpp` | 地図を文字で表示する（デバッグ用）|
 | `src/MazeSimulator.hpp` | 文字で書いた仮想迷路。実機なしで探索から帰還までを試せる |
 | `examples/simulation/main.cpp` | 仮想迷路を探索して、結果を USB シリアルに表示するサンプル |
@@ -135,6 +136,35 @@ LiDAR 版の機体のために追加したもの:
 | --- | --- |
 | `Cell::isBlocked`, `markBlocked()` | 障害物で通れないタイル。黒タイルと同じく、経路に使わず探索の目的地にもしない（地図の表示は `X`） |
 | `knownWall(position, dir)` | その辺の壁について地図で分かっていること（1: ある, 0: ない, -1: 分からない）。そのタイルか、隣のタイル（同じ階）に行っていれば分かる。LiDAR で見た壁と比べて、地図のずれを見つけるのに使う |
+
+## Fornax 方式の探索（FornaxExplorer）
+
+[note の記事「Fornax 迷路探索アルゴリズム解説」](https://note.com/sabamiso_rrsc/n/n06c5941bd80f)（さばみそ, 2024）の方式です。
+`Explorer` と同じ `decideNextMove()` / `decideReturnMove()` で使えます。
+
+1. 隣のタイルのうち、訪問回数が一番少ないところへ進む。同じなら 前 > 左 > 右 > 後（直進優先）
+2. 3 方向がふさがっているタイルを壁とみなす（行き止まり）。変化がなくなるまで繰り返す
+3. 未探索タイル同士と今いるタイルを結ぶ最短経路に使われない、行ったことのあるタイルを壁とみなす（フローティングウォール対策）
+
+未探索タイルがなくなったら `finished` です。坂・階段は通り抜けた先を隣のタイルとして扱います。
+`Explorer` と違って訪問回数を覚えるので、約 10 KB の状態を持ちます。地図を `clear()` したら `reset()` を呼んでください
+（`decideNextMove()` は、地図が空なら自分で `reset()` します）。
+
+```cpp
+rcj_maze::FornaxExplorer fornax;              // static に置く（約 10 KB）
+rcj_maze::FornaxExplorer::Options options;
+options.shortcutWhenVisited = false;          // true: 隣が全部行ったことのあるタイルなら、一番近い未探索タイルへ最短経路
+fornax.setOptions(options);
+const SearchResult next = fornax.decideNextMove(mazeMapper, robotPose, walls);
+```
+
+仮想迷路で `Explorer` と比べると（移動 1.8 秒・90 度回転 0.9 秒として、1000 個）、記事どおりで 2〜6% 長く、
+`shortcutWhenVisited = true` で 0.4〜1% 長い結果でした。`sim::runWith(explorer, world, mazeMapper)` で、
+どちらの探索でもシミュレーションできます。
+
+| マクロ | 既定値 | 内容 |
+| --- | --- | --- |
+| `RCJ_MAZE_MAX_FRONTIER` | 128 | 一度に覚えておける未探索タイルの数。超えたら 2. と 3. を休む |
 
 ## 容量の設定
 

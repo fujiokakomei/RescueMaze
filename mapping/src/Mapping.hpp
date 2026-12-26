@@ -107,6 +107,8 @@ public:
     int slopeCount() const { return slopeCount_; }
     const Slope &slopeAt(int index) const { return slopes_[index]; } // 0 <= index < slopeCount()
     const Slope *findSlope(const FloorPosition &position, Direction dir) const; // position から dir へ進むと通る坂・階段
+    // position のタイルの番号（cellAt() の index）。地図になければ -1。番号は clear() まで変わらない
+    int cellIndex(const FloorPosition &position) const { return indexOf(position); }
 
     // セル数・坂の数が上限を超えて記録できなかったことがあれば true
     bool overflowed() const { return overflowed_; }

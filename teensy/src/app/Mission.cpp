@@ -140,6 +140,10 @@ void Mission::startRun()
     }
 
     map_.clear();
+    rcj_maze::FornaxExplorer::Options fornaxOptions;
+    fornaxOptions.shortcutWhenVisited = cfg::kFornaxShortcutWhenVisited;
+    fornax_.setOptions(fornaxOptions);
+    fornax_.reset();
     pose_ = rcj_maze::RobotPose();
     pose_.dir = robot_.facing();
     home_ = FloorPosition(0, 0, 0);
@@ -272,7 +276,13 @@ void Mission::step()
     rcj_maze::SearchResult next;
     if (state_ == State::Exploring)
     {
-        next = explorer_.decideNextMove(map_, pose_, walls);
+        next = cfg::kExplorer == cfg::ExplorerKind::Fornax ? fornax_.decideNextMove(map_, pose_, walls)
+                                                            : explorer_.decideNextMove(map_, pose_, walls);
+        if (cfg::kExplorer == cfg::ExplorerKind::Fornax)
+        {
+            DBG("FORNAX visits=%d frontier=%d shortcuts=%d", fornax_.visitCount(map_, pose_.position()),
+                fornax_.frontierCount(), fornax_.fallbackCount());
+        }
         if (next.finished)
         {
             DBG("MISSION exploration finished (cells=%d overflow=%d) -> return", map_.cellCount(), map_.overflowed());

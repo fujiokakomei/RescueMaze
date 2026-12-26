@@ -8,6 +8,7 @@
 #include <string.h>
 
 #include "Explorer.hpp"
+#include "FornaxExplorer.hpp"
 
 namespace rcj_maze
 {
@@ -308,15 +309,17 @@ struct RunResult
 // 1手ごとに呼ばれる（デバッグ表示用）。returning は帰還中なら true
 using StepCallback = void (*)(const RobotPose &pose, const SearchResult &result, bool returning, void *user);
 
-// main.cpp と同じ流れで、探索してからスタートへ帰る
-inline RunResult run(const World &world, MazeMapper &mazeMapper, int maxMoves = 2000,
-                     StepCallback onStep = nullptr, void *user = nullptr)
+// main.cpp と同じ流れで、探索してからスタートへ帰る。
+// explorer は Explorer（右手法 + 一番近い未探索タイル）か FornaxExplorer（訪問回数・直進優先）
+template <class ExplorerT>
+RunResult runWith(ExplorerT &explorer, const World &world, MazeMapper &mazeMapper, int maxMoves = 2000,
+                  StepCallback onStep = nullptr, void *user = nullptr)
 {
     RunResult result;
-    const Explorer explorer;
     RobotPose pose;
     bool returning = false;
     mazeMapper.clear();
+    explorer.reset();
 
     while (result.searchMoves + result.returnMoves < maxMoves)
     {
@@ -400,6 +403,14 @@ inline RunResult run(const World &world, MazeMapper &mazeMapper, int maxMoves = 
 
     result.returnedHome = returning && pose.floor == 0 && pose.x == 0 && pose.y == 0;
     return result;
+}
+
+// Explorer（右手法）で探索して帰る
+inline RunResult run(const World &world, MazeMapper &mazeMapper, int maxMoves = 2000,
+                     StepCallback onStep = nullptr, void *user = nullptr)
+{
+    Explorer explorer;
+    return runWith(explorer, world, mazeMapper, maxMoves, onStep, user);
 }
 
 } // namespace sim

@@ -8,13 +8,14 @@
 // 1 タイルごとに:
 //   1. 止まって LiDAR で周りを見る（同時に向き・位置を直す）
 //   2. 見えた壁と地図を比べて、地図がずれていないか調べる（ずれていたら座標を探し直す）
-//   3. 今いるタイルの壁を地図に書き、Explorer で次の 1 マスを決める
+//   3. 今いるタイルの壁を地図に書き、Explorer か FornaxExplorer（cfg::kExplorer）で次の 1 マスを決める
 //   4. 回って進む（後ろのタイルに行ったことがあれば、回らずに後退する）
 //   5. 結果（黒・赤・障害物・壁・坂・青・チェックポイント）を地図に書く
 
 #include <array>
 
 #include "Explorer.hpp"
+#include "FornaxExplorer.hpp"
 #include "Mapping.hpp"
 #include "Robot.hpp"
 #include "../core/Relocalization.hpp"
@@ -73,6 +74,7 @@ private:
     Robot &robot_;
     rcj_maze::MazeMapper map_;
     rcj_maze::Explorer explorer_;
+    rcj_maze::FornaxExplorer fornax_; // 訪問回数を覚える（約 10 KB）
     rcj_maze::RobotPose pose_;
     rcj_maze::FloorPosition home_;
     rcj_maze::FloorPosition lastCheckpoint_;

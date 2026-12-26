@@ -29,7 +29,8 @@ $sources = @(
     (Join-Path $teensy "src\core\Relocalization.cpp"),
     (Join-Path $teensy "src\core\YdlidarParser.cpp"),
     (Join-Path $mapping "Mapping.cpp"),
-    (Join-Path $mapping "Explorer.cpp")
+    (Join-Path $mapping "Explorer.cpp"),
+    (Join-Path $mapping "FornaxExplorer.cpp")
 ) | ForEach-Object { '"' + $_ + '"' }
 
 $exe = Join-Path $out "tests.exe"
