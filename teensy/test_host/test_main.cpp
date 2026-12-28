@@ -16,6 +16,7 @@
 #include "../src/core/SlopeTracker.hpp"
 #include "../src/core/StsProtocol.hpp"
 #include "../src/core/VictimRegistry.hpp"
+#include "../src/core/YdlidarCommand.hpp"
 #include "../src/core/YdlidarParser.hpp"
 #include "Explorer.hpp"
 #include "Mapping.hpp"
@@ -195,6 +196,43 @@ std::vector<uint8_t> ydPacket(bool start, float firstDeg, float lastDeg, const s
     return p;
 }
 } // namespace
+
+TEST(ydlidar_frequency_reply)
+{
+    lidar::FrequencyReplyParser reply;
+    // 前にごみ（途中まで似ている A5 A5 5A 04）があっても読める。1000 = 10.00 Hz
+    const uint8_t bytes[] = {0x12, 0xA5, 0xA5, 0x5A, 0x04, 0x00, 0x00, 0x04, 0xE8, 0x03, 0x00, 0x00};
+    for (size_t i = 0; i < sizeof(bytes); i++)
+    {
+        CHECK(reply.push(bytes[i]) == (i == sizeof(bytes) - 1));
+    }
+    CHECK(reply.centiHz() == 1000);
+}
+
+TEST(ydlidar_frequency_steps)
+{
+    // どの設定からどの目標へも、範囲（6〜12 Hz）を出ずに着く
+    for (int from = 600; from <= 1200; from += 10)
+    {
+        for (int target = 600; target <= 1200; target += 10)
+        {
+            int current = from;
+            int steps = 0;
+            while (const uint8_t command = lidar::nextFrequencyCommand(current, target))
+            {
+                current += command == lidar::kCommandFrequencyUp1      ? 100
+                           : command == lidar::kCommandFrequencyDown1  ? -100
+                           : command == lidar::kCommandFrequencyUp01   ? 10
+                                                                       : -10;
+                if (++steps > 20 || current < 600 || current > 1200)
+                {
+                    break;
+                }
+            }
+            CHECK(current == target);
+        }
+    }
+}
 
 TEST(ydlidar_parser)
 {

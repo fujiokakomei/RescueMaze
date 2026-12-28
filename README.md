@@ -1,6 +1,6 @@
 # RescueMaze（Eltanin / RCJ Rescue Maze）
 
-新しい機体（STS3020 x4 + YDLIDAR T-mini Pro）用に書き直したプログラムです。
+新しい機体（STS3020 x4 + YDLIDAR T-mini Plus）用に書き直したプログラムです。
 
 | フォルダ | 内容 |
 | --- | --- |
@@ -17,7 +17,7 @@
 | --- | --- | --- |
 | マイコン | Teensy 4.1 | |
 | 駆動 | Feetech STS3020 x4、直径 78 mm のタイヤを直付け | SCS/STS 用インターフェース回路（MAX3485・2SA1015 で送受信を自動で切り替え、3.3V）経由で Serial1（TX1 = 1 → TXD, RX1 = 0 ← RXD）, 1 Mbps。切り替えピンは使わない（`kServoLink = AutoDirection`）。ID 1 右前, 2 右後, 3 左後, 4 左前 |
-| LiDAR | YDLIDAR T-mini Pro（機体中心の 50 mm 後ろ、高さ 110 mm） | Serial8（RX8 = 34, TX8 = 35）, 230400 bps |
+| LiDAR | YDLIDAR T-mini Plus（機体中心の 50 mm 後ろ、高さ 110 mm） | Serial5（RX5 = 21, TX5 = 20）, 230400 bps |
 | カラーセンサー | 浜松ホトニクス S9706（機体の前、中心から 80 mm） | Range 2, Gate 3, CK 4, Dout 5。床を照らす WS2812B x2 の DIN 40（色は `Config.hpp` の `kFloorLedColors`） |
 | IMU | BNO055（IMUPLUS） | Wire1（なければ Wire） |
 | カメラ | UnitV x2（右・左） | Serial3（右）, Serial5（左）, 115200 bps |
@@ -119,6 +119,7 @@ UnitV: `cd unitv; pio run -t upload`（`unitv/README.md`）
 | `kServoMaxSpeedSteps`（3000 step/s ≒ 180 mm/s） | STS3020 の最高速度。走行 170 mm/s・旋回 100 deg/s はこの中に収まるようにしてある |
 | `kEffectiveTrackWidthMm` | 旋回はジャイロで閉ループなので目安。旋回がゆっくりすぎ・速すぎなら直す |
 | `kLidarAngleOffsetDeg`, `kLidarClockwise`, `kLidarDistanceShift` | `lidar_test` で前・右に箱を置いて確かめる |
+| `kLidarScanHz`（6〜12 Hz。周期 = 1000 / Hz [ms]） | `lidar_test` の先頭に出る「測った値 (set 設定値)」が合っているか |
 | `kLidarIgnoreWindows`, `kLidarIgnoreNearMm` | `lidar_test` の「near」に出る持ち手の角度 |
 | `kImuPitchFromRollAxis`, `kImuNoseUpSign` | `imu_test` で前を持ち上げて pitch が + になるか |
 | `kBlackMaxBrightness` など色のしきい値 | `color_test` で白（`w`）を基準にして各色の値を見る。スタートのタイルは白として基準にする |
@@ -127,7 +128,7 @@ UnitV: `cd unitv; pio run -t upload`（`unitv/README.md`）
 | `kLateralGainDegPerMm`, `kHeadingGain`, `kTurnGain` など | 走らせて、ふらつく・直りが遅いなら調整 |
 
 その他の注意:
-- T-mini Pro は開発マニュアルの通り「強度つき（1 点 3 バイト）」として読んでいます。違えば `YdlidarParser::setIntensityMode(false)`。
+- T-mini Plus は開発マニュアルの通り「強度つき（1 点 3 バイト）」として読んでいます。違えば `YdlidarParser::setIntensityMode(false)`。
 - 坂・階段の上では車輪が滑るとタイル数がずれます。登録済みの坂は地図の値を使い、着いたタイルで位置を合わせ直します。
 - 旋回で機体の角が当たりそうなとき（障害物をよけて横にずれたまま止まったときなど）は、前後に最大 40 mm 動いて場所を空け、
   それでも狭ければゆっくり回ります。

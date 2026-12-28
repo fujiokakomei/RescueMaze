@@ -86,7 +86,8 @@ public:
 
     // ロボットの本当の位置・向きで 1 周分の点を作り、sink(robotAngleDeg, rangeMm) に渡す
     template <typename Sink>
-    void revolution(const geom::Vec2 &robot, float headingDeg, Sink &&sink, int count = 670, bool handle = true)
+    void revolution(const geom::Vec2 &robot, float headingDeg, Sink &&sink,
+                    int count = static_cast<int>(cfg::kLidarSamplesPerSecond / cfg::kLidarScanHz), bool handle = true)
     {
         const geom::Vec2 origin = robot + geom::headingVector(headingDeg) * cfg::kLidarForwardMm +
                                   geom::rightVector(headingDeg) * cfg::kLidarRightMm;

@@ -35,8 +35,15 @@ constexpr ServoLink kServoLink = ServoLink::AutoDirection;
 constexpr int kServoDirPin = -1; // DirectionPin のときだけ使う
 constexpr uint32_t kServoBaud = 1000000;
 
-// ---- LiDAR: YDLIDAR T-mini Pro（Serial8: RX8 = 34, TX8 = 35）----
+// ---- LiDAR: YDLIDAR T-mini Plus（シリアルポートは HardwareConfig.hpp）----
 constexpr uint32_t kLidarBaud = 230400;
+// スキャン周波数 [Hz]（1 秒に何周するか）。6.0〜12.0、0.1 刻み。LiDAR の初期値は 6
+//   周期 [ms] = 1000 / kLidarScanHz、1 周の点の数 = 4000 / kLidarScanHz
+//     6 Hz: 167 ms, 約 667 点 / 8 Hz: 125 ms, 500 点 / 10 Hz: 100 ms, 400 点 / 12 Hz: 83 ms, 約 333 点
+//   上げると位置の補正・障害物の確認が速くなり、下げると 1 周の点が細かくなる
+constexpr float kLidarScanHz = 10.0f;
+static_assert(kLidarScanHz >= 6.0f && kLidarScanHz <= 12.0f, "kLidarScanHz は 6.0〜12.0 にする");
+constexpr float kLidarSamplesPerSecond = 4000.0f; // T-mini Plus では固定
 constexpr int kLidarMotorEnablePin = -1; // M_EN を Teensy でつなぐときだけ。-1 = 使わない
 
 // ---- カラーセンサー: 浜松ホトニクス S9706（デジタル 12bit RGB）----
@@ -114,7 +121,7 @@ constexpr float kLidarHeightMm = 110.0f;  // 床から
 // LiDAR の 0 度が機体の前からずれている角度（時計回り +）と、角度の増える向き
 constexpr float kLidarAngleOffsetDeg = 0.0f;
 constexpr bool kLidarClockwise = true;
-// 距離 [mm] = (Si(3) << 8 | Si(2)) >> kLidarDistanceShift（T-mini Pro の開発マニュアルの式）
+// 距離 [mm] = (Si(3) << 8 | Si(2)) >> kLidarDistanceShift（T-mini Plus の開発マニュアルの式）
 constexpr int kLidarDistanceShift = 2;
 // 持ち手が映り込む範囲（機体前方を 0 度、時計回り）。この範囲で kLidarIgnoreNearMm より近い点は捨てる
 struct AngleWindow

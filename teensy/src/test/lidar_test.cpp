@@ -1,6 +1,6 @@
-// YDLIDAR T-mini Pro の確認（pio run -e lidar_test -t upload、シリアルモニタ 115200）
+// YDLIDAR T-mini Plus の確認（pio run -e lidar_test -t upload、シリアルモニタ 115200）
 //
-// 1 秒ごとに: 周波数、パケット数、チェックサムエラー、前・右・後・左の距離（±5 度の中央値）、
+// 1 秒ごとに: 周波数（測った値 / LiDAR の設定値。Config.hpp の kLidarScanHz）、パケット数、チェックサムエラー、前・右・後・左の距離（±5 度の中央値）、
 //             近い点（< 100 mm）の角度の範囲（持ち手の映り込み → Config.hpp の kLidarIgnoreWindows）
 //   d : 1 周分の点（角度 距離）をそのまま出す（表計算ソフトで図にして、0 度が前か・時計回りかを確かめる）
 //
@@ -109,8 +109,9 @@ void loop()
         return;
     }
     lastPrint = millis();
-    Serial.printf("%.1f Hz, packets=%lu, checksum errors=%lu, points/rev=%d | front=%.0f right=%.0f back=%.0f left=%.0f\n",
-                  lidarDevice.scanHz(), static_cast<unsigned long>(lidarDevice.packets()),
+    Serial.printf("%.1f Hz (set %.1f), packets=%lu, checksum errors=%lu, points/rev=%d | front=%.0f right=%.0f back=%.0f left=%.0f\n",
+                  lidarDevice.scanHz(), lidarDevice.configuredScanHz(),
+                  static_cast<unsigned long>(lidarDevice.packets()),
                   static_cast<unsigned long>(lidarDevice.checksumErrors()), lastCount, sectorMedian(0.0f, 5.0f),
                   sectorMedian(90.0f, 5.0f), sectorMedian(180.0f, 5.0f), sectorMedian(270.0f, 5.0f));
     // 近い点（持ち手など）の角度

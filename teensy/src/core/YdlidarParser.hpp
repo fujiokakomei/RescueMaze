@@ -1,8 +1,8 @@
 #pragma once
 
-// YDLIDAR T-mini Pro のスキャンデータを 1 バイトずつ受け取って点にする（Arduino に依存しない）。
+// YDLIDAR T-mini Plus のスキャンデータを 1 バイトずつ受け取って点にする（Arduino に依存しない）。
 //
-// パケット（T-mini Pro 開発マニュアル。強度つき = 1 点 3 バイト）
+// パケット（T-mini Plus 開発マニュアル。強度つき = 1 点 3 バイト）
 //   PH(2) = AA 55, CT(1), LSN(1) = 点の数, FSA(2), LSA(2), CS(2), Si(3 x LSN)
 //   CT の bit0 = 1 : 1 周の始まりのパケット
 //   角度 [deg] = (FSA >> 1) / 64。i 番目の点は FSA と LSA の間を等分した角度
@@ -27,7 +27,7 @@ public:
         onRevolution_ = revolution;
         context_ = context;
     }
-    // true: 1 点 3 バイト（強度つき, T-mini Pro）/ false: 1 点 2 バイト
+    // true: 1 点 3 バイト（強度つき, T-mini Plus）/ false: 1 点 2 バイト
     void setIntensityMode(bool intensity) { intensity_ = intensity; }
     void setDistanceShift(int shift) { distanceShift_ = shift; }
 
@@ -47,7 +47,7 @@ private:
         Samples
     };
 
-    static constexpr int kMaxSamples = 128; // LSN は 1 バイトなので最大 255。T-mini Pro は 40 前後
+    static constexpr int kMaxSamples = 128; // LSN は 1 バイトなので最大 255。T-mini Plus は 40 前後
     static constexpr int kMaxSampleBytes = kMaxSamples * 3;
 
     void finishPacket();

@@ -20,7 +20,7 @@ struct ScanPoint
 class Scan
 {
 public:
-    // T-mini Pro は 4000 点/秒。6 Hz で 1 周約 670 点なので、3 周分ほど入る
+    // T-mini Plus は 4000 点/秒。6 Hz で 1 周約 670 点なので、3 周分ほど入る
     static constexpr int kCapacity = 2400;
 
     void clear()

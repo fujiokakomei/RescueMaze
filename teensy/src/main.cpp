@@ -1,4 +1,4 @@
-// RCJ Rescue Maze — Eltanin（STS3020 + YDLIDAR T-mini Pro 版）
+// RCJ Rescue Maze — Eltanin（STS3020 + YDLIDAR T-mini Plus 版）
 //
 // 処理の中身は app/Mission（競技の進め方）と app/Robot（センサー・モーター・動き）にある。
 
