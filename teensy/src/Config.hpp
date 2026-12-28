@@ -275,6 +275,10 @@ constexpr uint32_t kRunTimeMs = 8UL * 60UL * 1000UL;
 constexpr uint32_t kReturnMarginMs = 25000;
 constexpr uint32_t kEstimatedMsPerTile = 3500;
 constexpr uint32_t kBlueWaitMs = 5000;
+// 赤タイルを侵入禁止にするか
+//   true  = 入らずに戻り、地図に「赤（入らない）」と書く
+//   false = 普通のタイルと同じように入って探索する
+constexpr bool kAvoidRedTiles = true;
 
 // 地図のずれ
 constexpr int kDriftOwnMismatches = 1;   // 今いるタイルの壁の食い違いがこれ以上

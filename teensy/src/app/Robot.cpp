@@ -499,8 +499,9 @@ DriveOutcome Robot::drive(const DriveRequest &req)
             {
                 const float sensorAlong = along + cfg::kColorSensorForwardMm;
                 const color::FloorColor stable = colorDebouncer_.stable();
-                if (sensorAlong >= kColorCheckFromMm && sensorAlong <= kColorCheckToMm &&
-                    (stable == color::FloorColor::Black || stable == color::FloorColor::Red))
+                const bool forbidden = stable == color::FloorColor::Black ||
+                                       (cfg::kAvoidRedTiles && stable == color::FloorColor::Red);
+                if (sensorAlong >= kColorCheckFromMm && sensorAlong <= kColorCheckToMm && forbidden)
                 {
                     DBG("DRIVE %s tile ahead (sensor along=%.0f) -> back", colorName(stable), sensorAlong);
                     returning = true;

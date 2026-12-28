@@ -41,7 +41,7 @@ struct DriveRequest
     bool reverse = false;        // 後ろ向きに進む（機体は opposite(travel) を向いている）
     int tiles = 1;               // 進むタイル数（地図に登録済みの坂なら 坂のタイル数 + 1）
     geom::Vec2 start;            // 出発するタイルの中心（世界座標）
-    bool checkFloor = true;      // 次のタイルの床の色を見る（黒・赤なら戻る）
+    bool checkFloor = true;      // 次のタイルの床の色を見る（黒なら戻る。赤は cfg::kAvoidRedTiles が true なら戻る）
     bool checkObstacles = true;  // 障害物を見る
     bool allowSlope = true;      // false: 坂・階段に入ったら戻る（座標が分からないときの探索）
     bool victims = true;         // 被災者を探す
