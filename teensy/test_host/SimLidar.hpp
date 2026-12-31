@@ -1,6 +1,7 @@
 #pragma once
 
 // テスト用の仮想の迷路と LiDAR。壁・障害物を箱（軸にそろった長方形）で表し、光線を飛ばして距離を測る。
+// 箱の高さは考えない（どの高さの光線も当たる）。北へ上る坂だけは、面の高さと機体の傾きも計算する。
 
 #include <cmath>
 #include <vector>
@@ -18,9 +19,50 @@ struct Box
     float x0, y0, x1, y1;
 };
 
+// y0 から北へ、angleDeg で lengthMm（水平）だけ上る坂。左右は壁なので幅は考えない
+struct Ramp
+{
+    float y0, lengthMm, slope;
+};
+
+// 機体の姿勢（傾きと、機体中心の真下の床からの高さ）
+struct Tilt
+{
+    float pitchDeg = 0.0f;
+    float zMm = 0.0f;
+};
+
 class SimWorld
 {
 public:
+    void addRampNorth(float y0, float lengthMm, float angleDeg)
+    {
+        ramps_.push_back({y0, lengthMm, tanf(angleDeg * geom::kDegToRad)});
+    }
+
+    // 位置 y での床の高さ
+    float groundHeight(float y) const
+    {
+        float z = 0.0f;
+        for (const Ramp &r : ramps_)
+        {
+            const float d = y - r.y0;
+            z += (d < 0.0f ? 0.0f : d > r.lengthMm ? r.lengthMm : d) * r.slope;
+        }
+        return z;
+    }
+
+    // 前後の車輪が接地したときの、北向きの機体の傾き
+    Tilt tiltAt(float y, float halfWheelbaseMm) const
+    {
+        const float front = groundHeight(y + halfWheelbaseMm);
+        const float rear = groundHeight(y - halfWheelbaseMm);
+        Tilt t;
+        t.pitchDeg = atan2f(front - rear, 2.0f * halfWheelbaseMm) * geom::kRadToDeg;
+        t.zMm = (front + rear) * 0.5f;
+        return t;
+    }
+
     void addBox(float x0, float y0, float x1, float y1)
     {
         boxes_.push_back({x0 < x1 ? x0 : x1, y0 < y1 ? y0 : y1, x0 < x1 ? x1 : x0, y0 < y1 ? y1 : y0});
@@ -84,13 +126,40 @@ public:
         return best;
     }
 
+    // 高さ z0 から、1 mm 進むごとに dz 上がる光線が、坂の面に当たる距離。当たらなければ -1
+    float castRamps(const geom::Vec2 &o, const geom::Vec2 &d, float z0, float dz, float maxRange) const
+    {
+        float best = -1.0f;
+        for (const Ramp &r : ramps_)
+        {
+            const float closing = d.y * r.slope - dz; // 1 mm 進むごとに面へ近づく量
+            if (closing < 1e-6f)
+            {
+                continue;
+            }
+            const float t = (z0 - (o.y - r.y0) * r.slope) / closing;
+            const float along = o.y + d.y * t - r.y0;
+            if (t > 0.0f && t <= maxRange && along >= 0.0f && along <= r.lengthMm && (best < 0.0f || t < best))
+            {
+                best = t;
+            }
+        }
+        return best;
+    }
+
     // ロボットの本当の位置・向きで 1 周分の点を作り、sink(robotAngleDeg, rangeMm) に渡す
     template <typename Sink>
     void revolution(const geom::Vec2 &robot, float headingDeg, Sink &&sink,
-                    int count = static_cast<int>(cfg::kLidarSamplesPerSecond / cfg::kLidarScanHz), bool handle = true)
+                    int count = static_cast<int>(cfg::kLidarSamplesPerSecond / cfg::kLidarScanHz), bool handle = true,
+                    const Tilt &tilt = Tilt())
     {
-        const geom::Vec2 origin = robot + geom::headingVector(headingDeg) * cfg::kLidarForwardMm +
-                                  geom::rightVector(headingDeg) * cfg::kLidarRightMm;
+        const float cp = cosf(tilt.pitchDeg * geom::kDegToRad);
+        const float sp = sinf(tilt.pitchDeg * geom::kDegToRad);
+        const geom::Vec2 ahead = geom::headingVector(headingDeg);
+        const geom::Vec2 right = geom::rightVector(headingDeg);
+        const geom::Vec2 origin = robot + ahead * (cfg::kLidarForwardMm * cp - cfg::kLidarHeightMm * sp) +
+                                  right * cfg::kLidarRightMm;
+        const float z0 = tilt.zMm + cfg::kLidarForwardMm * sp + cfg::kLidarHeightMm * cp;
         for (int i = 0; i < count; i++)
         {
             const float a = 360.0f * i / count;
@@ -99,7 +168,11 @@ public:
                 sink(a, 60.0f + 30.0f * random()); // 持ち手の映り込み
                 continue;
             }
-            const float r = cast(origin, geom::headingVector(headingDeg + a), cfg::kLidarMaxRangeMm);
+            const float ar = a * geom::kDegToRad;
+            const geom::Vec2 d = ahead * (cosf(ar) * cp) + right * sinf(ar);
+            float r = cast(origin, d, cfg::kLidarMaxRangeMm);
+            const float ramp = castRamps(origin, d, z0, cosf(ar) * sp, r > 0.0f ? r : cfg::kLidarMaxRangeMm);
+            r = ramp > 0.0f ? ramp : r;
             if (r > 0.0f)
             {
                 sink(a, r + (random() - 0.5f) * 6.0f); // ±3 mm の雑音
@@ -152,6 +225,7 @@ private:
     }
 
     std::vector<Box> boxes_;
+    std::vector<Ramp> ramps_;
     uint32_t seed_ = 12345;
 };
 

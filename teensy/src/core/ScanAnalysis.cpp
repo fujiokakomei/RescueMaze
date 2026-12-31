@@ -357,6 +357,48 @@ EdgeEvidence observeEdge(const Scan &scan, int tx, int ty, rcj_maze::Direction s
 
 // ---- 障害物 ---------------------------------------------------------------
 
+namespace
+{
+
+constexpr float kFaceHalfDepthMm = 25.0f; // 面のでこぼこ（雑音・向きのずれ）として許す量
+
+// start から travel の向きの kRampFaceMinMm 〜 alongMax に、幅 ±lateralLimit いっぱいの平らな面があるか。
+// あれば面までの距離、なければ -1
+float findFullWidthFace(const Scan &scan, const Vec2 &start, const Vec2 &travel, float alongMax, float lateralLimit)
+{
+    constexpr int kBins = 11; // 1 つ 24 mm。1 周で 1 つに入る点は 6 Hz で約 6、12 Hz で約 3
+    const Vec2 right(travel.y, -travel.x);
+    float nearest[kBins];
+    for (float &a : nearest)
+    {
+        a = alongMax + 1.0f;
+    }
+    for (int i = 0; i < scan.size(); i++)
+    {
+        const Vec2 d = Vec2(scan[i].x, scan[i].y) - start;
+        const float a = geom::dot(d, travel);
+        const float c = geom::dot(d, right);
+        const int b = static_cast<int>(floorf((c + lateralLimit) * kBins / (2.0f * lateralLimit)));
+        if (a >= cfg::kRampFaceMinMm - kFaceHalfDepthMm && a <= alongMax && b >= 0 && b < kBins && a < nearest[b])
+        {
+            nearest[b] = a;
+        }
+    }
+
+    float sorted[kBins];
+    memcpy(sorted, nearest, sizeof(sorted));
+    std::nth_element(sorted, sorted + kBins / 2, sorted + kBins);
+    const float face = sorted[kBins / 2];
+    int flat = 0;
+    for (float a : nearest)
+    {
+        flat += geom::absf(a - face) <= kFaceHalfDepthMm && a <= alongMax ? 1 : 0;
+    }
+    return face >= cfg::kRampFaceMinMm && flat >= kBins - 1 ? face : -1.0f;
+}
+
+} // namespace
+
 Passage analyzePassage(const Scan &scan, const Vec2 &start, const Vec2 &travel)
 {
     constexpr float kBinMm = 4.0f;
@@ -376,12 +418,18 @@ Passage analyzePassage(const Scan &scan, const Vec2 &start, const Vec2 &travel)
     bool boundary[kBins] = {};
     Passage passage;
 
+    // 急な坂かもしれない面は障害物に数えず、その手前だけを調べる。
+    // 面が kAlongMax にかかっていても一部だけを障害物とみなさないように、少し先まで探す
+    const float face = findFullWidthFace(scan, start, travel, kAlongMax + 2.0f * kFaceHalfDepthMm, kLateralLimit);
+    passage.rampAhead = face > 0.0f && face <= kAlongMax;
+    const float alongMax = face > 0.0f ? std::min(kAlongMax, face - kFaceHalfDepthMm) : kAlongMax;
+
     for (int i = 0; i < scan.size(); i++)
     {
         const Vec2 d = Vec2(scan[i].x, scan[i].y) - start;
         const float a = geom::dot(d, travel);
         const float c = geom::dot(d, right);
-        if (a < kAlongMin || a > kAlongMax || geom::absf(c) > kLateralLimit)
+        if (a < kAlongMin || a > alongMax || geom::absf(c) > kLateralLimit)
         {
             continue;
         }

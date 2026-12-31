@@ -82,10 +82,20 @@ struct Passage
     Kind kind = Kind::Clear;
     float lateralMm = 0.0f; // 進む向きから見て右が +。タイルの中心線からずらす量
     int obstaclePoints = 0;
+    // 次のタイルの奥に、横いっぱいの平らな面が見える。急な上り坂か、行き止まりの障害物か、まだ分からない。
+    // kind はその面より手前だけで決めている（手前に何もなければ Clear）
+    bool rampAhead = false;
 };
 
 // start（今いるタイルの中心）から travel（単位ベクトル）の向きへ 1 タイル進めるか
 Passage analyzePassage(const Scan &scan, const geom::Vec2 &start, const geom::Vec2 &travel);
+
+// 坂かもしれない面（rampAhead）へ along [mm] 進んだとき、坂ではなく障害物だったと分かったか。
+// 坂なら、面に着く前に機体が傾きはじめている
+inline bool rampTurnedOutObstacle(bool rampAhead, float along, float pitchDeg)
+{
+    return rampAhead && along >= cfg::kRampDecideMm && geom::absf(pitchDeg) < cfg::kTiltExitDeg;
+}
 
 // center から radius 以内にある点の数（その場で旋回して角がぶつからないか）
 int countPointsWithin(const Scan &scan, const geom::Vec2 &center, float radius);

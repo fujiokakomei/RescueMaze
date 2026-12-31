@@ -236,6 +236,12 @@ constexpr float kObstacleInflateMm = 10.0f;   // 障害物の点を太らせる
 constexpr int kObstacleMinPoints = 3;          // これ未満はノイズとみなす
 constexpr float kMaxLateralShiftMm = 48.0f;    // 障害物をよけるときに中心線からずらせる最大
 constexpr float kTurnClearanceMarginMm = 6.0f;
+// 急な上り坂は、LiDAR の高さの面が次のタイルの中に見える（中心から 150 + 110 / tan(傾き) mm 先。25 度で 386 mm）。
+// 横いっぱいの平らな面がこれより先にあれば、坂かもしれないので進んでみる（300 mm = 36 度の坂）
+constexpr float kRampFaceMinMm = 300.0f;
+// ここまで進んでも機体が傾いていなければ、坂ではなかった（前輪は 90 mm くらいで坂に乗る。
+// 止まるまでに約 35 mm 進むので、機体の前端が kRampFaceMinMm に届く前に決める）
+constexpr float kRampDecideMm = 160.0f;
 
 // =====================================================================
 // 坂・階段

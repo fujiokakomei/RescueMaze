@@ -7,7 +7,7 @@
 
 // ---- 容量（platformio.ini の build_flags で -D RCJ_MAZE_MAX_CELLS=300 のように変えられる） ----
 
-// 地図に記録できるタイル数（全フロア合計）。1タイルあたり 4 バイト + 経路探索用に 3 バイト。
+// 地図に記録できるタイル数（全フロア合計）。1タイルあたり 5 バイト + 経路探索用に 3 バイト。
 // 記録されるのは「行ったタイル」「黒・赤タイル」「坂のタイル」だけで、まだ行っていない周りのタイルは入らない。
 #ifndef RCJ_MAZE_MAX_CELLS
 #define RCJ_MAZE_MAX_CELLS 512
@@ -87,6 +87,10 @@ public:
     static constexpr uint16_t kBlueCost = 100;  // 青タイルに入る（5秒止まるので避ける）
     static constexpr uint16_t kSlopeCost = 200; // 坂・階段の1タイルあたり（1タイルの坂は旧版の 坂セル 100 + フロアリンク 100 と同じ）
 
+    // 障害物で進めなかった所（markObstacle）は、ほかに道がないときだけ通る
+    static constexpr uint16_t kRetryCost = 5000;   // 前に通れた所。測り方の誤差かもしれないので、もう一度試す
+    static constexpr uint16_t kNoPassCost = 20000; // 一度も通れていない所。目的地へほかの行き方がないときの最後の手段
+
     static constexpr int kReservedCells = 1 + 2 * kMaxSlopeTiles; // canExplore() 参照
 
     MazeMapper();
@@ -118,13 +122,15 @@ public:
     // position から dir へ1マス進んだ先（坂・階段の入口なら、通り抜けた先）。壁などは見ない
     Step adjacent(const FloorPosition &position, Direction dir) const;
     // 地図上で position から dir へ進めるならその移動、進めなければ valid = false。
-    // 壁、坂・階段のタイルへの横からの出入り、黒・赤タイルは進めない
+    // 壁、坂・階段のタイルへの横からの出入り、黒・赤タイル、障害物で進めなかった所は進めない
     Step stepFrom(const FloorPosition &position, Direction dir) const;
     // まだ行っておらず、行ってもよいタイルか（探索の目的地になるタイル）
     bool isUnexplored(const FloorPosition &position) const;
     // position の dir 側の壁について地図で分かっていること。
     // 1: 壁がある, 0: 壁がない, -1: 分からない（そのタイルにも隣のタイル（同じ階）にも行っていない）
     int knownWall(const FloorPosition &position, Direction dir) const;
+    // position から dir へ、障害物で進めなかった（どちら側から記録しても同じ）
+    bool isNoPass(const FloorPosition &position, Direction dir) const;
 
     // ---- 地図を更新する ----
     // 今いるタイルを行ったことにして、壁を書き込む。sense は今の向き dir から見た 前・右・後・左
@@ -140,6 +146,12 @@ public:
     void markDropped(int floor, int x, int y, bool value = true);
     // 障害物で通れないタイル（黒タイルと同じく、経路に使わず探索もしない）
     void markBlocked(int floor, int x, int y, bool value = true);
+    // from から dir へ、障害物で進めなかった。
+    // 行ったことのないタイルなら markBlocked と同じ。行ったことのあるタイルや坂の先は、ほかの側からは
+    // 入れるので、その間だけを通れないことにする（タイルごとふさぐと、帰り道がなくなることがある）
+    void markObstacle(const FloorPosition &from, Direction dir);
+    // from から dir へ進めた（坂・階段なら addSlope() の後に呼ぶ）。障害物の印は消す
+    void markPassed(const FloorPosition &from, Direction dir);
 
     // from から dir へ進んで、tiles 枚のタイルを占める坂（kind が Stairs なら階段）を通り、
     // toFloor の階に着いたことを記録して、着いたタイルを返す。
@@ -151,6 +163,8 @@ public:
                            SlopeKind kind = SlopeKind::Ramp);
 
     // ---- 経路探索（行ったことのあるタイルだけを通る） ----
+    // 障害物で進めなかった所は避ける。ほかに道がなければ、前に通れた所をもう一度試す（kRetryCost）。
+    // それでも goal に行けないときは、一度も通れていない所も試す（kNoPassCost）
     // start から goal へ向かう最初の1手。着いている・行けないときは valid = false
     Step nextStepTo(const FloorPosition &start, const FloorPosition &goal);
     // start から一番近い（コスト最小の）未探索タイルへ向かう最初の1手。なければ valid = false
@@ -170,10 +184,17 @@ private:
     void setWallAt(int index, Direction dir, bool exists);
     bool tryStep(int fromIndex, Direction dir, Step &step, int &toIndex) const;
     uint16_t stepCost(const Step &step, int toIndex) const;
+    bool edgeFlag(int fromIndex, Direction dir, int toIndex, int flag) const;
+    void setEdgeFlag(int fromIndex, Direction dir, int toIndex, int flag, bool value);
     int plan(const FloorPosition &start, const FloorPosition *goal, Step &firstStep,
              FloorPosition *path, int maxLength);
 
+    // edges_ の種類。値は、向き 4 つ分のビットの始まり
+    static constexpr int kEdgeNoPass = 0; // 障害物で進めなかった
+    static constexpr int kEdgePassed = 4; // 進めたことがある
+
     Cell cells_[kMaxCells];
+    uint8_t edges_[kMaxCells]; // タイルの 4 辺の記録（壁と違い、updateMap() で上書きされない）
     Slope slopes_[kMaxSlopes];
     int16_t cellCount_ = 0;
     uint8_t slopeCount_ = 0;

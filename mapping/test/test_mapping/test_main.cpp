@@ -249,6 +249,109 @@ void test_unreachable_unexplored_tile_finishes_search()
     TEST_ASSERT_TRUE(explorer.decideNextMove(mapper, pose(0, 0, 0, NORTH), walls(true, false, true, true)).finished);
 }
 
+// ---- 障害物 -----------------------------------------------------------------
+
+// 行ったことのないタイルへ進めなかったら、タイルごと入らない
+void test_obstacle_blocks_unvisited_tile()
+{
+    visit(0, 0, 0, false, false, true, true);
+    mapper.markObstacle(FloorPosition(0, 0, 0), NORTH);
+    TEST_ASSERT_TRUE(requireCell(0, 0, 1).isBlocked);
+    TEST_ASSERT_FALSE(mapper.isUnexplored(FloorPosition(0, 0, 1)));
+    TEST_ASSERT_FALSE(mapper.stepFrom(FloorPosition(0, 0, 0), NORTH).valid);
+    TEST_ASSERT_TRUE(mapper.stepFrom(FloorPosition(0, 0, 0), EAST).valid);
+}
+
+// 一本道で、来た道を障害物と判定しても、帰り道はなくならない
+void test_obstacle_on_only_way_home_is_retried()
+{
+    visit(0, 0, 0, false, true, true, true);
+    mapper.markPassed(FloorPosition(0, 0, 0), NORTH);
+    visit(0, 0, 1, false, true, false, true);
+    mapper.markPassed(FloorPosition(0, 0, 1), NORTH);
+    visit(0, 0, 2, true, true, false, true);
+
+    mapper.markObstacle(FloorPosition(0, 0, 2), SOUTH);
+    TEST_ASSERT_FALSE(requireCell(0, 0, 1).isBlocked);
+    TEST_ASSERT_TRUE(mapper.isNoPass(FloorPosition(0, 0, 2), SOUTH));
+    TEST_ASSERT_TRUE(mapper.isNoPass(FloorPosition(0, 0, 1), NORTH)); // 反対側から見ても同じ
+    TEST_ASSERT_FALSE(mapper.isNoPass(FloorPosition(0, 0, 1), SOUTH));
+
+    // 壁を読み直しても消えない
+    visit(0, 0, 2, true, true, false, true);
+    visit(0, 0, 1, false, true, false, true);
+    TEST_ASSERT_TRUE(mapper.isNoPass(FloorPosition(0, 0, 2), SOUTH));
+
+    assertNext(explorer.decideReturnMove(mapper, pose(0, 0, 2, NORTH)), SearchMove::Back, SOUTH, 0, 0, 1);
+    TEST_ASSERT_EQUAL_INT(3, mapper.shortestPath(FloorPosition(0, 0, 2), FloorPosition(0, 0, 0)));
+
+    // 通れたら、障害物の印は消える
+    mapper.markPassed(FloorPosition(0, 0, 2), SOUTH);
+    TEST_ASSERT_FALSE(mapper.isNoPass(FloorPosition(0, 0, 1), NORTH));
+    TEST_ASSERT_TRUE(mapper.stepFrom(FloorPosition(0, 0, 2), SOUTH).valid);
+}
+
+// ほかに道があれば、遠回りでもそちらを通る。ふさぐのはその間だけで、タイルの反対側は使える
+void test_obstacle_takes_detour_through_same_tile()
+{
+    // (0,0)-(1,0) と (0,1)-(1,1) の輪。(1,1) の北に (1,2)
+    visit(0, 0, 0, false, false, true, true);
+    visit(0, 1, 0, false, true, true, false);
+    visit(0, 1, 1, false, true, false, false);
+    visit(0, 0, 1, true, false, false, true);
+    visit(0, 1, 2, true, true, false, true);
+
+    mapper.markObstacle(FloorPosition(0, 1, 1), SOUTH); // (1,0) へ進めなかった
+    assertNext(explorer.decideReturnMove(mapper, pose(0, 1, 1, SOUTH)), SearchMove::Right, WEST, 0, 0, 1);
+    TEST_ASSERT_EQUAL_INT(4, mapper.shortestPath(FloorPosition(0, 1, 2), FloorPosition(0, 0, 0)));
+    TEST_ASSERT_EQUAL_INT(2, mapper.shortestPath(FloorPosition(0, 1, 0), FloorPosition(0, 0, 0)));
+
+    // 残りの道もだめなら、前に通れた所を先に試す
+    mapper.markPassed(FloorPosition(0, 1, 1), WEST);
+    mapper.markObstacle(FloorPosition(0, 1, 1), WEST);
+    assertNext(explorer.decideReturnMove(mapper, pose(0, 1, 1, SOUTH)), SearchMove::Right, WEST, 0, 0, 1);
+}
+
+// 探索では、通れたことのない所の先へは行かない。前に通れた所なら、ほかに未探索タイルがないときにもう一度試す
+void test_obstacle_during_exploration()
+{
+    visit(0, 0, 0, false, false, true, true); // 東の (1,0) が未探索
+    visit(0, 0, 1, true, true, false, true);
+    mapper.markObstacle(FloorPosition(0, 0, 1), SOUTH);
+    TEST_ASSERT_TRUE(explorer.decideNextMove(mapper, pose(0, 0, 1, NORTH), walls(true, true, false, true)).finished);
+
+    mapper.markPassed(FloorPosition(0, 0, 0), NORTH);
+    mapper.markObstacle(FloorPosition(0, 0, 1), SOUTH);
+    assertNext(explorer.decideNextMove(mapper, pose(0, 0, 1, NORTH), walls(true, true, false, true)),
+               SearchMove::Back, SOUTH, 0, 0, 0);
+}
+
+// 登録済みの坂の入口で進めなかったとき
+void test_obstacle_at_known_slope()
+{
+    visit(0, 0, 0, false, true, true, true);
+    mapper.addSlope(FloorPosition(0, 0, 0), NORTH, 1);
+    mapper.markPassed(FloorPosition(0, 0, 0), NORTH); // 着いたタイルがまだ地図にないとき
+    visit(1, 0, 2, true, true, false, true);
+
+    mapper.markObstacle(FloorPosition(1, 0, 2), SOUTH);
+    TEST_ASSERT_TRUE(mapper.isNoPass(FloorPosition(0, 0, 0), NORTH));
+    TEST_ASSERT_FALSE(mapper.stepFrom(FloorPosition(1, 0, 2), SOUTH).valid);
+    const SearchResult result = explorer.decideReturnMove(mapper, pose(1, 0, 2, NORTH));
+    assertNext(result, SearchMove::Back, SOUTH, 0, 0, 0);
+    TEST_ASSERT_TRUE(result.nextIsSlope);
+}
+
+// 障害物で入れないとしたタイルに、別の向きから着いた（着いた以上は通れる）
+void test_passing_clears_blocked_tile()
+{
+    visit(0, 0, 0, false, false, true, true);
+    mapper.markObstacle(FloorPosition(0, 0, 0), NORTH);
+    visit(0, 1, 1, false, false, false, false);
+    mapper.markPassed(FloorPosition(0, 1, 1), WEST);
+    TEST_ASSERT_FALSE(requireCell(0, 0, 1).isBlocked);
+}
+
 // ---- 坂 ---------------------------------------------------------------------
 
 void test_add_slope_records_both_floors()
@@ -937,6 +1040,96 @@ void test_simulation_random_mazes()
     TEST_ASSERT_TRUE(longSlopes >= 20);
 }
 
+// 障害物のある迷路を探索して帰る。
+//   ・本当に通れない所（通路の約 5%）は、いつも、どちら側からも進めない
+//   ・通れる所でも、測り方の誤差で 8 回に 1 回は「障害物で進めない」になる
+// 戻り値: スタートに帰れたか
+bool runWithObstacles(const sim::World &world, uint32_t seed)
+{
+    const auto hash = [](uint32_t v) {
+        v = (v ^ (v >> 16)) * 0x45d9f3bu;
+        v = (v ^ (v >> 16)) * 0x45d9f3bu;
+        return v ^ (v >> 16);
+    };
+    const auto key = [&](const FloorPosition &p) {
+        return hash(seed * 7919u + static_cast<uint32_t>((p.floor + 8) * 65536 + (p.y + 128) * 256 + p.x + 128));
+    };
+
+    mapper.clear();
+    RobotPose robot;
+    bool returning = false;
+    for (uint32_t move = 0; move < 5000; move++)
+    {
+        const std::array<bool, 4> seen = world.senseWalls(robot);
+        SearchResult next;
+        if (returning)
+        {
+            mapper.updateMap(robot, seen);
+            next = explorer.decideReturnMove(mapper, robot);
+        }
+        else
+        {
+            next = explorer.decideNextMove(mapper, robot, seen);
+        }
+        if (next.finished)
+        {
+            if (returning)
+            {
+                break;
+            }
+            returning = true;
+            continue;
+        }
+
+        robot.dir = next.absoluteDirection;
+        const FloorPosition from = robot.position();
+        RobotPose moved = robot;
+        sim::SlopePassage passage;
+        const sim::MoveOutcome outcome = world.forward(moved, &passage);
+        TEST_ASSERT_TRUE(outcome != sim::MoveOutcome::Crash);
+        const bool realObstacle = hash(key(from) + key(moved.position())) % 100 < 5;
+        if (realObstacle || hash(seed + move * 104729u) % 8 == 0)
+        {
+            mapper.markObstacle(from, robot.dir);
+        }
+        else if (outcome == sim::MoveOutcome::Black)
+        {
+            mapper.markBlack(from.floor, from.x + deltaX(robot.dir), from.y + deltaY(robot.dir));
+        }
+        else if (outcome == sim::MoveOutcome::Red)
+        {
+            mapper.markRed(from.floor, from.x + deltaX(robot.dir), from.y + deltaY(robot.dir));
+        }
+        else
+        {
+            robot = moved;
+            if (outcome == sim::MoveOutcome::Slope)
+            {
+                mapper.addSlope(from, robot.dir, from.floor + passage.levelChange, passage.tiles, passage.kind);
+            }
+            mapper.markPassed(from, robot.dir);
+        }
+    }
+    return returning && robot.position() == FloorPosition(0, 0, 0);
+}
+
+void test_simulation_returns_home_despite_obstacles()
+{
+    int failed = 0;
+    int visited = 0;
+    for (uint32_t seed = 1; seed <= RANDOM_MAZE_COUNT; seed++)
+    {
+        const int floorCount = 1 + static_cast<int>(seed % RandomMaze::kMaxFloors);
+        const int width = 3 + static_cast<int>(seed % 8);
+        const int height = 3 + static_cast<int>((seed * 7) % 8);
+        const sim::World world = randomMaze.generate(seed, width, height, floorCount, 3, 12);
+        failed += runWithObstacles(world, seed) ? 0 : 1;
+        visited += visitedCount();
+    }
+    TEST_ASSERT_EQUAL_INT(0, failed);
+    TEST_ASSERT_TRUE(visited > 10 * RANDOM_MAZE_COUNT); // すぐあきらめて帰っているのではない
+}
+
 // 地図に入りきらない広さでも、空きがなくなる前に探索をやめてスタートへ帰る
 void test_simulation_stops_before_map_is_full()
 {
@@ -997,6 +1190,12 @@ int runAllTests()
     RUN_TEST(test_blue_tile_is_avoided);
     RUN_TEST(test_black_and_red_are_not_entered);
     RUN_TEST(test_unreachable_unexplored_tile_finishes_search);
+    RUN_TEST(test_obstacle_blocks_unvisited_tile);
+    RUN_TEST(test_obstacle_on_only_way_home_is_retried);
+    RUN_TEST(test_obstacle_takes_detour_through_same_tile);
+    RUN_TEST(test_obstacle_during_exploration);
+    RUN_TEST(test_obstacle_at_known_slope);
+    RUN_TEST(test_passing_clears_blocked_tile);
     RUN_TEST(test_add_slope_records_both_floors);
     RUN_TEST(test_no_phantom_tile_behind_slope_exit);
     RUN_TEST(test_slope_tile_cannot_be_entered_from_side);
@@ -1012,6 +1211,7 @@ int runAllTests()
     RUN_TEST(test_simulation_slope_found_going_down);
     RUN_TEST(test_simulation_three_floors_with_long_slope_and_stairs);
     RUN_TEST(test_simulation_random_mazes);
+    RUN_TEST(test_simulation_returns_home_despite_obstacles);
     RUN_TEST(test_simulation_stops_before_map_is_full);
     RUN_TEST(test_print_map);
     return UNITY_END();
