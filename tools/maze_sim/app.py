@@ -15,42 +15,58 @@ from rcj_maze.config import TILE, SimConfig
 from rcj_maze.frames import Frame, points_to_true
 from rcj_maze.gridsim import GridRobot
 from rcj_maze.lidar import TminiPlus
-from rcj_maze.maze import DIR_NAMES, PRESETS, Maze, generate, preset
+from rcj_maze.maze import DIR_NAMES, DX, DY, MAX_SLOPE_TILES, PRESETS, Maze, Obstacle, Slope, generate, preset
 from rcj_maze.perception import Localizer, detect_walls
 from rcj_maze.planner import PLANNERS
 from rcj_maze.simulation import Simulation
 
 FONT = ("Yu Gothic UI", 10)
 FONT_B = ("Yu Gothic UI", 10, "bold")
-TILE_COLORS = {"normal": "#ffffff", "black": "#222222", "swamp": "#c9a46b", "checkpoint": "#c0c8d4"}
-DX = (0, 1, 0, -1)
-DY = (1, 0, -1, 0)
+TILE_COLORS = {"normal": "#ffffff", "black": "#222222", "swamp": "#c9a46b", "checkpoint": "#c0c8d4",
+               "slope": "#dfeedd"}
+KIND_NAMES = {"ramp": "坂", "stairs": "階段"}
 
 
 class View:
-    """ワールド座標 [m] ⇔ キャンバス座標。"""
+    """ワールド座標 [m] と階 ⇔ キャンバス座標。全部の階を並べて表示する。"""
 
-    def __init__(self, canvas: tk.Canvas, maze: Maze, margin=24):
+    def __init__(self, canvas: tk.Canvas, maze: Maze, margin=28):
         self.c = canvas
         self.m = margin
         self.fit(maze)
 
     def fit(self, maze):
+        """一番大きく表示できる並べ方(列の数)を選ぶ。下の階から順に、左上から並べる。"""
         self.maze = maze
         cw = max(self.c.winfo_width(), 400)
         ch = max(self.c.winfo_height(), 300)
-        self.s = min((cw - 2 * self.m) / (maze.w * TILE), (ch - 2 * self.m) / (maze.h * TILE))
-        self.ox = (cw - maze.w * TILE * self.s) / 2
-        self.oy = (ch + maze.h * TILE * self.s) / 2
+        n = len(maze.floors)
+        W, H = maze.w * TILE, maze.h * TILE
 
-    def xy(self, x, y):
-        return self.ox + x * self.s, self.oy - y * self.s
+        def scale(cols):
+            rows = -(-n // cols)
+            return min((cw - (cols + 1) * self.m) / (cols * W), (ch - (rows + 1) * self.m) / (rows * H))
+        cols = max(range(1, n + 1), key=scale)
+        rows = -(-n // cols)
+        self.s = scale(cols)
+        gx, gy = W * self.s + self.m, H * self.s + self.m
+        x0, y0 = (cw - cols * gx + self.m) / 2, (ch - rows * gy + self.m) / 2
+        self.org = [(x0 + f % cols * gx, y0 + f // cols * gy + H * self.s) for f in range(n)]
+
+    def xy(self, x, y, f=0):
+        ox, oy = self.org[f]
+        return ox + x * self.s, oy - y * self.s
 
     def inv(self, X, Y):
-        return (X - self.ox) / self.s, (self.oy - Y) / self.s
+        """キャンバス座標 → (x, y, 階)。どの階の上でもなければ None。"""
+        for f, (ox, oy) in enumerate(self.org):
+            x, y = (X - ox) / self.s, (oy - Y) / self.s
+            if 0 <= x < self.maze.w * TILE and 0 <= y < self.maze.h * TILE:
+                return x, y, f
+        return None
 
-    def edge(self, cx, cy, d):
-        """セル (cx, cy) の d 辺の線分(キャンバス座標)。"""
+    def edge(self, cx, cy, d, f=0):
+        """f 階のセル (cx, cy) の d 辺の線分(キャンバス座標)。"""
         x0, y0 = cx * TILE, cy * TILE
         if d == 0:
             a, b = (x0, y0 + TILE), (x0 + TILE, y0 + TILE)
@@ -60,32 +76,70 @@ class View:
             a, b = (x0 + TILE, y0), (x0 + TILE, y0 + TILE)
         else:
             a, b = (x0, y0), (x0, y0 + TILE)
-        return (*self.xy(*a), *self.xy(*b))
+        return (*self.xy(*a, f), *self.xy(*b, f))
 
     def draw_maze(self, tag="maze", wall_color="#333333", width=4, grid=True):
         c, mz = self.c, self.maze
         c.delete(tag)
-        for y in range(mz.h):
-            for x in range(mz.w):
-                X0, Y0 = self.xy(x * TILE, (y + 1) * TILE)
-                X1, Y1 = self.xy((x + 1) * TILE, y * TILE)
-                t = mz.tile(x, y)
-                c.create_rectangle(X0, Y0, X1, Y1, fill=TILE_COLORS[t], outline="#e4e4e4" if grid else "", tags=tag)
-                if t == "checkpoint":
-                    c.create_text((X0 + X1) / 2, (Y0 + Y1) / 2, text="CP", fill="#555", font=FONT, tags=tag)
-        for x0, y0, x1, y1 in mz.wall_segments():
-            c.create_line(*self.xy(x0, y0), *self.xy(x1, y1), width=width, fill=wall_color, capstyle="projecting", tags=tag)
+        for f in range(len(mz.floors)):
+            self._draw_floor(f, tag, wall_color, width, grid)
+        for s in mz.slopes:
+            self._draw_slope(s, tag)
         sx, sy = mz.cell_center(*mz.start)
-        X, Y = self.xy(sx, sy)
+        X, Y = self.xy(sx, sy, mz.start[2])
         r = TILE * self.s * 0.3
         c.create_oval(X - r, Y - r, X + r, Y + r, outline="#2a9d4a", width=2, tags=tag)
         d = mz.start_dir
         c.create_line(X, Y, X + DX[d] * r * 1.3, Y - DY[d] * r * 1.3, fill="#2a9d4a", width=2, arrow="last", tags=tag)
         c.create_text(X, Y, text="S", fill="#2a9d4a", font=FONT_B, tags=tag)
 
+    def _draw_floor(self, f, tag, wall_color, width, grid):
+        c, mz = self.c, self.maze
+        if len(mz.floors) > 1:
+            X, Y = self.xy(0, mz.h * TILE, f)
+            rel = f - mz.start[2]
+            c.create_text(X, Y - 4, anchor="sw", text=f"{rel:+d} 階" if rel else "0 階(スタート)", fill="#444", font=FONT_B,
+                          tags=tag)
+        for y in range(mz.h):
+            for x in range(mz.w):
+                X0, Y0 = self.xy(x * TILE, (y + 1) * TILE, f)
+                X1, Y1 = self.xy((x + 1) * TILE, y * TILE, f)
+                t = mz.tile(x, y, f)
+                c.create_rectangle(X0, Y0, X1, Y1, fill=TILE_COLORS[t], outline="#e4e4e4" if grid else "", tags=tag)
+                if t == "checkpoint":
+                    c.create_text((X0 + X1) / 2, (Y0 + Y1) / 2, text="CP", fill="#555", font=FONT, tags=tag)
+        for x0, y0, x1, y1 in mz.wall_segments(f):
+            c.create_line(*self.xy(x0, y0, f), *self.xy(x1, y1, f), width=width, fill=wall_color, capstyle="projecting",
+                          tags=tag)
+        for o in mz.floors[f].obstacles:
+            x0, y0, x1, y1 = o.box
+            draw = c.create_oval if o.round else c.create_rectangle
+            draw(*self.xy(x0, y1, f), *self.xy(x1, y0, f), fill="#e8955a", outline="#a8571d", tags=tag)
+
+    def _draw_slope(self, s, tag):
+        """坂のタイルに、上る向きの矢印を描く。階段には段の線も引く。"""
+        c = self.c
+        (xa, ya), (xb, yb) = s.tiles_xy[0], s.tiles_xy[-1]
+        ax, ay = Maze.cell_center(xa, ya)
+        bx, by = Maze.cell_center(xb, yb)
+        ux, uy = DX[s.dir] * TILE, DY[s.dir] * TILE
+        for f in (s.floor, s.floor + 1):
+            if s.kind == "stairs":
+                for i in range(1, 5 * s.tiles):
+                    px, py = ax + ux * (i / 5 - 0.5), ay + uy * (i / 5 - 0.5)
+                    c.create_line(*self.xy(px - uy * 0.42, py - ux * 0.42, f), *self.xy(px + uy * 0.42, py + ux * 0.42, f),
+                                  fill="#a9cba4", tags=tag)
+            c.create_line(*self.xy(ax - ux * 0.3, ay - uy * 0.3, f), *self.xy(bx + ux * 0.3, by + uy * 0.3, f),
+                          fill="#3b7d3a", width=3, arrow="last", tags=tag)
+            tx, ty = (ax + bx) / 2 - uy * 0.27, (ay + by) / 2 + ux * 0.27        # 矢印の横にずらす
+            c.create_text(*self.xy(tx, ty, f), text="上り", fill="#2c5f2b", font=FONT, tags=tag)
+
 
 # ====================================================================== エディター
 class EditorTab(ttk.Frame):
+    SLOPE_DIRS = ["北へ上る", "東へ上る", "南へ上る", "西へ上る"]
+    MAX_FLOORS = 6
+
     def __init__(self, master, app):
         super().__init__(master)
         self.app = app
@@ -96,8 +150,30 @@ class EditorTab(ttk.Frame):
         self.tool = tk.StringVar(value="wall")
         ttk.Label(p, text="クリックで編集", font=FONT_B).pack(anchor="w")
         for val, txt in (("wall", "壁(辺をクリック/ドラッグ)"), ("black", "黒タイル"), ("swamp", "沼"),
-                         ("checkpoint", "チェックポイント"), ("start", "スタート位置")):
+                         ("checkpoint", "チェックポイント"), ("start", "スタート位置"),
+                         ("obstacle", "障害物(置く/クリックで消す)"), ("slope", "坂・階段(置く/クリックで消す)")):
             ttk.Radiobutton(p, text=txt, value=val, variable=self.tool).pack(anchor="w")
+        f = ttk.Frame(p)
+        f.pack(fill="x", padx=(18, 0))
+        self.ob_shape = tk.StringVar(value="箱")
+        self.ob_size = tk.IntVar(value=6)
+        ttk.Label(f, text="障害物").pack(side="left")
+        ttk.Combobox(f, textvariable=self.ob_shape, values=["箱", "円柱"], state="readonly", width=5).pack(side="left")
+        ttk.Spinbox(f, from_=2, to=28, width=4, textvariable=self.ob_size).pack(side="left")
+        ttk.Label(f, text="cm").pack(side="left")
+        f = ttk.Frame(p)
+        f.pack(fill="x", padx=(18, 0))
+        self.sl_kind = tk.StringVar(value="坂")
+        self.sl_dir = tk.StringVar(value="東へ上る")
+        self.sl_tiles = tk.IntVar(value=2)
+        ttk.Combobox(f, textvariable=self.sl_kind, values=list(KIND_NAMES.values()), state="readonly", width=5).pack(side="left")
+        ttk.Combobox(f, textvariable=self.sl_dir, values=self.SLOPE_DIRS, state="readonly", width=8).pack(side="left")
+        ttk.Spinbox(f, from_=1, to=MAX_SLOPE_TILES, width=3, textvariable=self.sl_tiles).pack(side="left")
+        ttk.Label(f, text="マス").pack(side="left")
+        f = ttk.Frame(p)
+        f.pack(fill="x", pady=(6, 0))
+        ttk.Button(f, text="上に階を足す", command=self.add_floor).pack(side="left", expand=True, fill="x")
+        ttk.Button(f, text="一番上の階を消す", command=self.remove_floor).pack(side="left", expand=True, fill="x")
         ttk.Button(p, text="スタートの向きを回す", command=self.rotate_start).pack(fill="x", pady=(4, 8))
 
         ttk.Label(p, text="新しい迷路", font=FONT_B).pack(anchor="w")
@@ -118,6 +194,14 @@ class EditorTab(ttk.Frame):
         ttk.Spinbox(f, from_=0, to=0.6, increment=0.04, width=5, textvariable=self.loops).pack(side="left")
         ttk.Label(f, text="黒").pack(side="left")
         ttk.Spinbox(f, from_=0, to=0.2, increment=0.02, width=5, textvariable=self.blackp).pack(side="left")
+        f = ttk.Frame(p)
+        f.pack(fill="x")
+        self.nfloors = tk.IntVar(value=1)
+        self.obstp = tk.DoubleVar(value=0.0)
+        ttk.Label(f, text="階").pack(side="left")
+        ttk.Spinbox(f, from_=1, to=self.MAX_FLOORS, width=3, textvariable=self.nfloors).pack(side="left")
+        ttk.Label(f, text="障害物").pack(side="left")
+        ttk.Spinbox(f, from_=0, to=0.2, increment=0.02, width=5, textvariable=self.obstp).pack(side="left")
         ttk.Button(p, text="ランダム生成", command=self.new_random).pack(fill="x", pady=2)
         self.preset = tk.StringVar(value=list(PRESETS)[0])
         ttk.Combobox(p, textvariable=self.preset, values=list(PRESETS), state="readonly").pack(fill="x", pady=(8, 2))
@@ -142,39 +226,78 @@ class EditorTab(ttk.Frame):
         self.view = View(self.canvas, mz)
         self.view.draw_maze()
         n = len(mz.reachable())
-        self.info.config(text=f"{mz.name}\n{mz.w}×{mz.h} マス\nスタートから行けるマス {n}\n"
-                              f"スタート {mz.start} 向き {DIR_NAMES[mz.start_dir]}")
+        obs = sum(len(fl.obstacles) for fl in mz.floors)
+        self.info.config(text=f"{mz.name}\n{mz.w}×{mz.h} マス × {len(mz.floors)} 階  坂 {len(mz.slopes)}  障害物 {obs}\n"
+                              f"スタートから行けるマス {n}\nスタート {mz.start[:2]} 向き {DIR_NAMES[mz.start_dir]}")
 
     def _hit(self, e):
-        x, y = self.view.inv(e.x, e.y)
+        p = self.view.inv(e.x, e.y)
+        if p is None:
+            return None
+        x, y, f = p
         fx, fy = x / TILE, y / TILE
         cx, cy = int(math.floor(fx)), int(math.floor(fy))
-        if not self.app.maze.inside(cx, cy):
-            return None
         ux, uy = fx - cx, fy - cy
         dists = {0: 1 - uy, 2: uy, 1: 1 - ux, 3: ux}
         d = min(dists, key=dists.get)
-        return cx, cy, d, dists[d]
+        return cx, cy, d, dists[d], f
 
     def on_click(self, e):
         h = self._hit(e)
         if h is None:
             return
-        cx, cy, d, dist = h
+        cx, cy, d, dist, f = h
         mz = self.app.maze
         t = self.tool.get()
+        cell = (cx, cy, f)
         if t == "wall":
             if dist < 0.25:
                 nx, ny = cx + DX[d], cy + DY[d]
                 if mz.inside(nx, ny):
-                    self._drag_val = not mz.has_wall(cx, cy, d)
-                    mz.set_wall(cx, cy, d, self._drag_val)
+                    self._drag_val = not mz.has_wall(cx, cy, d, f)
+                    mz.set_wall(cx, cy, d, self._drag_val, f)
+        elif t == "slope":
+            self._toggle_slope(cell)
+        elif mz.slope_at(*cell) is not None:
+            self.bell()                  # 坂の上には何も置けない
+            return
+        elif t == "obstacle":
+            self._toggle_obstacle(*self.view.inv(e.x, e.y))
         elif t == "start":
-            mz.start = (cx, cy)
-            mz.tiles[cy][cx] = "normal"
-        else:
-            if (cx, cy) != mz.start:
-                mz.tiles[cy][cx] = "normal" if mz.tiles[cy][cx] == t else t
+            mz.start = cell
+            mz.set_tile(cx, cy, "normal", f)
+        elif cell != mz.start and not (t == "black" and cell in mz.slope_ends()):
+            mz.set_tile(cx, cy, "normal" if mz.tile(*cell) == t else t, f)
+        self.app.maze_changed()
+
+    def _toggle_obstacle(self, x, y, f):
+        obs = self.app.maze.floors[f].obstacles
+        for o in obs:
+            if o.distance(x, y) <= 0:
+                obs.remove(o)
+                return
+        size = self.ob_size.get() / 100
+        obs.append(Obstacle(x, y, size, size, self.ob_shape.get() == "円柱"))
+
+    def _toggle_slope(self, cell):
+        mz = self.app.maze
+        s = mz.slope_at(*cell)
+        if s is not None:
+            mz.remove_slope(s)
+            return
+        kind = next(k for k, v in KIND_NAMES.items() if v == self.sl_kind.get())
+        try:
+            mz.add_slope(Slope(*cell, self.SLOPE_DIRS.index(self.sl_dir.get()), self.sl_tiles.get(), kind))
+        except ValueError as e:
+            messagebox.showinfo("坂・階段", f"ここには置けません: {e}")
+
+    def add_floor(self):
+        if len(self.app.maze.floors) < self.MAX_FLOORS:
+            self.app.maze.add_floor()
+            self.app.maze_changed()
+
+    def remove_floor(self):
+        self.app.maze.remove_top_floor()
         self.app.maze_changed()
 
     def on_drag(self, e):
@@ -183,10 +306,10 @@ class EditorTab(ttk.Frame):
         h = self._hit(e)
         if h is None or h[3] > 0.2:
             return
-        cx, cy, d, _ = h
+        cx, cy, d, _, f = h
         mz = self.app.maze
-        if mz.inside(cx + DX[d], cy + DY[d]) and mz.has_wall(cx, cy, d) != self._drag_val:
-            mz.set_wall(cx, cy, d, self._drag_val)
+        if mz.inside(cx + DX[d], cy + DY[d]) and mz.has_wall(cx, cy, d, f) != self._drag_val:
+            mz.set_wall(cx, cy, d, self._drag_val, f)
             self.app.maze_changed()
 
     def rotate_start(self):
@@ -198,8 +321,13 @@ class EditorTab(ttk.Frame):
 
     def new_random(self):
         seed = int(time.time() * 1000) % 100000
-        self.app.set_maze(generate(self.w.get(), self.h.get(), loops=self.loops.get(), black=self.blackp.get(),
-                                   swamp=0.03, seed=seed))
+        try:
+            m = generate(self.w.get(), self.h.get(), loops=self.loops.get(), black=self.blackp.get(), swamp=0.03,
+                         seed=seed, floors=self.nfloors.get(), obstacles=self.obstp.get())
+        except ValueError as e:
+            messagebox.showinfo("ランダム生成", str(e))
+            return
+        self.app.set_maze(m)
 
     def load(self):
         p = filedialog.askopenfilename(filetypes=[("迷路 JSON", "*.json")])
@@ -256,7 +384,8 @@ class SimTab(ttk.Frame):
         self.show = {}
         for key, txt in (("points", "LiDAR の点"), ("map", "ロボットの地図(青=検出した壁)"),
                          ("counts", "訪問回数"), ("virtual", "壁とみなしたマス(斜線)"),
-                         ("records", "記録した未訪問マス(黄)"), ("trail", "走行軌跡")):
+                         ("records", "記録した未訪問マス(黄)"), ("trail", "走行軌跡"),
+                         ("blocked", "障害物で入れないと判断(橙の×)")):
             v = tk.BooleanVar(value=True)
             self.show[key] = v
             ttk.Checkbutton(p, text=txt, variable=v, command=self.redraw_dyn).pack(anchor="w")
@@ -365,34 +494,40 @@ class SimTab(ttk.Frame):
             tc = self.grid.f.cell_to_true(self.grid.cur)
             x, y = self.app.maze.cell_center(*tc)
             th = math.pi / 2 - self.grid.f.dir_to_true(self.grid.heading) * math.pi / 2
-            self._draw_robot((x, y, th), "#1f6feb")
+            self._draw_robot((x, y, th), "#1f6feb", tc[2])
             r = self.grid.res
             self.stats.config(text=f"方式 {self.grid.planner.name}\n段階 {self.grid.planner.phase}\n"
-                                   f"移動 {r.moves} マス  旋回 {r.turns} 回\n推定時間 {r.time:.1f} 秒"
+                                   f"移動 {r.moves} マス  旋回 {r.turns} 回\n推定時間 {r.time:.1f} 秒\n"
+                                   f"坂 {r.slopes} 回  よけた {r.shifts} 回  入れない {r.blocked}"
                                    + (f"\n完了: 網羅 {r.coverage:.0%} 帰還 {'○' if r.returned else '×'}" if self.grid.done else ""))
             return
         if self.sim is None:
             return
         s, ex = self.sim, self.sim.ex
         if self.show["trail"].get() and len(s.trail) > 1:
-            pts = []
-            for p in s.trail[-3000:]:
-                pts += v.xy(*p)
-            c.create_line(*pts, fill="#8fb3ff", width=1, tags="dyn")
+            tr = s.trail[-3000:]
+            cuts = [0] + [i for i in range(1, len(tr)) if tr[i][2] != tr[i - 1][2]] + [len(tr)]
+            for a, b in zip(cuts[:-1], cuts[1:]):       # 階ごとに分けて線を引く
+                if b - a > 1:
+                    c.create_line(*[q for p in tr[a:b] for q in v.xy(*p)], fill="#8fb3ff", width=1, tags="dyn")
         self._draw_knowledge(ex.k, ex.planner, s.frame, ex.cur)
         if self.show["points"].get() and len(ex.loc.last_pts):
             P = points_to_true(s.frame, ex.loc.last_pts)
             for x, y in P[:: 1 if len(P) < 900 else 2]:
-                X, Y = v.xy(x, y)
+                X, Y = v.xy(x, y, s.robot.f)
                 c.create_rectangle(X - 1, Y - 1, X + 1, Y + 1, outline="", fill="#e5484d", tags="dyn")
-        self._draw_robot(s.robot.pose, "#1f6feb")
-        self._draw_robot(s.true_est_pose(), "#f08c00", outline_only=True)
+        est_f = s.robot.f if ex.on_slope else s.frame.cell_to_true(ex.cur)[2]     # 坂の途中では階が決まっていない
+        self._draw_robot(s.robot.pose, "#1f6feb", s.robot.f)
+        if 0 <= est_f < len(v.org):
+            self._draw_robot(s.true_est_pose(), "#f08c00", est_f, outline_only=True)
         st = s.stats
         pl = ex.planner
         self.stats.config(text=(
             f"時間 {s.t:6.1f} 秒   状態 {ex.state}\n"
             f"方式 {pl.name} ({pl.phase})\n"
             f"移動 {st.moves} マス  網羅 {len(ex.k.visited)} マス\n"
+            f"階 {ex.cur[2]:+d}  傾き {math.degrees(s.robot.pitch):+5.1f}°\n"
+            f"よけた {ex.shifts} 回  入れない {len(ex.k.blocked) + len(ex.k.no_pass)}\n"
             f"壁の誤判定 {st.wall_errors}/{st.walls_checked}\n"
             f"位置の誤差 {st.pose_err * 100:4.1f} cm (最大 {st.max_pose_err * 100:.1f})\n"
             f"向きの誤差 {math.degrees(st.heading_err):4.1f}°   衝突 {st.collisions}\n"
@@ -404,10 +539,10 @@ class SimTab(ttk.Frame):
                 self.events.insert("end", f"{t:6.1f}s {msg}")
             self.events.see("end")
 
-    def _draw_robot(self, pose, color, outline_only=False):
+    def _draw_robot(self, pose, color, f, outline_only=False):
         c, v = self.canvas, self.view
         x, y, th = pose
-        X, Y = v.xy(x, y)
+        X, Y = v.xy(x, y, f)
         r = 0.09 * v.s
         if outline_only:
             c.create_oval(X - r, Y - r, X + r, Y + r, outline=color, width=2, dash=(3, 2), tags="dyn")
@@ -421,33 +556,43 @@ class SimTab(ttk.Frame):
         cell_px = TILE * v.s
 
         def box(cell):
-            tx, ty = frame.cell_to_true(cell)
-            X0, Y0 = v.xy(tx * TILE, (ty + 1) * TILE)
-            return X0, Y0, X0 + cell_px, Y0 + cell_px, tx, ty
+            """マスの四角。位置を見失って迷路の無い階にいると思っているときは None。"""
+            tx, ty, tf = frame.cell_to_true(cell)
+            if not 0 <= tf < len(v.org):
+                return None
+            X0, Y0 = v.xy(tx * TILE, (ty + 1) * TILE, tf)
+            return X0, Y0, X0 + cell_px, Y0 + cell_px
+
+        def boxes(cells):
+            return [b for b in map(box, cells) if b is not None]
 
         if self.show["virtual"].get():
-            for cell in planner.virtual:
-                X0, Y0, X1, Y1, *_ = box(cell)
+            for X0, Y0, X1, Y1 in boxes(planner.virtual):
                 c.create_rectangle(X0 + 3, Y0 + 3, X1 - 3, Y1 - 3, fill="#888", stipple="gray25", outline="", tags="dyn")
-        for cell in k.black:
-            X0, Y0, X1, Y1, *_ = box(cell)
+        for X0, Y0, X1, Y1 in boxes(k.black):
             c.create_rectangle(X0 + 4, Y0 + 4, X1 - 4, Y1 - 4, outline="#e5484d", width=2, tags="dyn")
+        if self.show["blocked"].get():
+            for X0, Y0, X1, Y1 in boxes(k.blocked):
+                q = cell_px * 0.3
+                c.create_line(X0 + q, Y0 + q, X1 - q, Y1 - q, fill="#d9480f", width=3, tags="dyn")
+                c.create_line(X0 + q, Y1 - q, X1 - q, Y0 + q, fill="#d9480f", width=3, tags="dyn")
         if self.show["records"].get():
-            for cell in planner.records:
-                X0, Y0, X1, Y1, *_ = box(cell)
+            for X0, Y0, X1, Y1 in boxes(planner.records):
                 r = cell_px * 0.12
                 Xc, Yc = (X0 + X1) / 2, (Y0 + Y1) / 2
                 c.create_oval(Xc - r, Yc - r, Xc + r, Yc + r, fill="#ffd43b", outline="#b8860b", tags="dyn")
         if self.show["map"].get():
-            for (x, y, d), val in k.walls.items():
-                if not val:
-                    continue
-                tx, ty = frame.cell_to_true((x, y))
-                c.create_line(*v.edge(tx, ty, frame.dir_to_true(d)), fill="#1f6feb", width=3, tags="dyn")
+            for (*cell, d), val in k.walls.items():
+                tx, ty, tf = frame.cell_to_true(cell)
+                if val and 0 <= tf < len(v.org):
+                    c.create_line(*v.edge(tx, ty, frame.dir_to_true(d), tf), fill="#1f6feb", width=3, tags="dyn")
         if self.show["counts"].get():
             fs = max(7, min(11, int(cell_px * 0.06)))
             for cell, n in k.counts.items():
-                X0, Y0, X1, Y1, *_ = box(cell)
+                b = box(cell)
+                if b is None:
+                    continue
+                X0, Y0 = b[:2]
                 c.create_text(X0 + 4, Y0 + 2, text=str(n), anchor="nw", fill="#555", font=("Consolas", fs), tags="dyn")
 
 

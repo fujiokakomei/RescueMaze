@@ -12,9 +12,12 @@ FornaxPlanner は note の記事「Fornax 迷路探索アルゴリズム解説�
   - 記録が無くなったら探索完了とし、既知の通路の最短経路でスタートへ戻る。
   - 進める隣マスが全て壁扱いになった時は、最寄りの記録マスへ最短経路で向かう(保険)。
     ランダム迷路450個の比較では、この保険が働かなくても全て完走した(bench.py)。
+
+セルは (x, y, 階)。坂・階段は、通り抜けた先のセルを「隣のマス」として扱う(C++ の FornaxExplorer と同じ)。
 """
 from __future__ import annotations
 
+import heapq
 from collections import deque
 from dataclasses import dataclass, field
 
@@ -24,26 +27,38 @@ BIG = 100   # 記事の「任意の大きな数」
 
 
 def step(c, d):
-    return (c[0] + DX[d], c[1] + DY[d])
+    return (c[0] + DX[d], c[1] + DY[d], c[2])
 
 
 def edge_key(c, d):
     """辺を一意に表すキー (2マスで共有される辺は同じキーになる)。"""
-    if d == 2:
-        return (c[0], c[1] - 1, 0)
-    if d == 3:
-        return (c[0] - 1, c[1], 1)
-    return (c[0], c[1], d)
+    if d >= 2:
+        c, d = step(c, d), d - 2
+    return (*c, d)
+
+
+@dataclass
+class KnownSlope:
+    """通ったことのある坂・階段。from_ から dir へ進むと tiles マスの坂を通って to に着く。"""
+    from_: tuple
+    to: tuple
+    dir: int
+    tiles: int
+    kind: str = "ramp"
 
 
 @dataclass
 class Knowledge:
-    """ロボットの地図。座標はスタート=(0,0)、スタート時の正面=北(0)。"""
+    """ロボットの地図。セルはスタート=(0,0,0)、スタート時の正面=北(0)、階は上が +1・下が -1。"""
     walls: dict = field(default_factory=dict)     # edge_key → True(壁)/False(通れる)
     visited: set = field(default_factory=set)
     black: set = field(default_factory=set)
     counts: dict = field(default_factory=dict)    # 訪問回数
-    start: tuple = (0, 0)
+    start: tuple = (0, 0, 0)
+    blocked: set = field(default_factory=set)     # 障害物で入れないマス
+    no_pass: set = field(default_factory=set)     # 障害物で通れない辺 (edge_key)
+    slopes: dict = field(default_factory=dict)    # (セル, 方向) → KnownSlope。両側から引ける
+    slope_cells: set = field(default_factory=set)
 
     version: int = 0                              # 地図が変わるたびに増える
     _adj: dict = field(default_factory=dict, repr=False)
@@ -69,6 +84,46 @@ class Knowledge:
             self.black.add(c)
             self.version += 1
 
+    def mark_blocked(self, c, d):
+        """c から d へ、障害物で進めなかった。
+        行ったことのないマスはマスごと入れないとみなす(ファームウェアの markObstacle と同じ)。
+        行ったことのあるマスまでふさぐと帰り道が無くなることがあるので、その辺だけ通れないとする。"""
+        n = step(c, d)
+        if n in self.visited:
+            self.no_pass.add(edge_key(c, d))
+        else:
+            self.blocked.add(n)
+        self.version += 1
+
+    def add_slope(self, c, d, floor_change, tiles, kind):
+        """c から d へ進んで、tiles マスの坂を通り抜けた。着いたセルを返す。"""
+        known = self.slopes.get((c, d))
+        if known:
+            return known.to if known.from_ == c and known.dir == d else known.from_
+        to = (c[0] + DX[d] * (tiles + 1), c[1] + DY[d] * (tiles + 1), c[2] + floor_change)
+        self.slopes[(c, d)] = self.slopes[(to, (d + 2) % 4)] = KnownSlope(c, to, d, tiles, kind)
+        for i in range(1, tiles + 1):
+            for f in (c[2], to[2]):
+                self.slope_cells.add((c[0] + DX[d] * i, c[1] + DY[d] * i, f))
+        self.version += 1
+        return to
+
+    def neighbor(self, c, d):
+        """c から d へ進んで着くセル。坂なら通り抜けた先。壁は見ない。"""
+        s = self.slopes.get((c, d))
+        if s is None:
+            return step(c, d)
+        return s.to if s.from_ == c and s.dir == d else s.from_
+
+    def dir_to(self, c, n):
+        """c から隣のマス n へ進む方向。"""
+        return next(d for d, m in self.open_neighbors(c) if m == n)
+
+    def move_cost(self, c, d):
+        """1 マス = 1。坂は 1 マスあたり 2(ファームウェアは 200 で、坂をできるだけ避ける)。"""
+        s = self.slopes.get((c, d))
+        return 1 + 2 * s.tiles if s else 1
+
     def open_neighbors(self, c):
         sig = (self.version, len(self.black))
         if self._adj_sig != sig:
@@ -78,11 +133,17 @@ class Knowledge:
         if out is None:
             out = []
             for d in range(4):
-                n = step(c, d)
-                if self.wall(c, d) is False and n not in self.black:
-                    out.append((d, n))
+                n = self.neighbor(c, d)
+                if self.wall(c, d) is not False or n in self.black or n in self.blocked:
+                    continue
+                if (c, d) not in self.slopes and (n in self.slope_cells or edge_key(c, d) in self.no_pass):
+                    continue
+                out.append((d, n))
             self._adj[c] = out
         return out
+
+    def can_go(self, c, d):
+        return any(e == d for e, _ in self.open_neighbors(c))
 
     def unexplored(self):
         """通れると分かっていて、まだ行っていないマス。"""
@@ -109,6 +170,25 @@ def bfs(k: Knowledge, src, blocked=frozenset(), nodes=None):
             dist[n] = dist[c] + 1
             par[n] = c
             q.append(n)
+    return dist, par
+
+
+def cheapest(k: Knowledge, src):
+    """既知の通路での最小コストと親。坂が無ければ bfs と同じ結果になる。"""
+    dist = {src: 0}
+    par = {src: None}
+    heap = [(0, 0, src)]
+    order = 0
+    while heap:
+        g, _, c = heapq.heappop(heap)
+        if g > dist[c] or c not in k.visited:
+            continue
+        for d, n in k.open_neighbors(c):
+            gn = g + k.move_cost(c, d)
+            if n not in dist or gn < dist[n]:
+                dist[n], par[n] = gn, c
+                order += 1
+                heapq.heappush(heap, (gn, order, n))
     return dist, par
 
 
@@ -151,9 +231,11 @@ class Planner:
             if cur == k.start:
                 self.phase = "done"
                 return None
-            dist, par = bfs(k, cur)
-            p = path_to(par, k.start)
-            return p[1] if len(p) > 1 else None
+            dist, par = cheapest(k, cur)
+            if k.start not in dist:
+                self.phase = "done"      # 障害物で帰り道がふさがった
+                return None
+            return path_to(par, k.start)[1]
         if self.phase == "done":
             return None
         return self.explore_step(k, cur, heading)
@@ -166,7 +248,7 @@ class Planner:
 
     def _goto_nearest(self, k, cur, targets):
         self.fallbacks += 1
-        dist, par = bfs(k, cur)
+        dist, par = cheapest(k, cur)
         best = min((dist[t], t) for t in targets if t in dist) if any(t in dist for t in targets) else None
         if best is None:
             return None
@@ -202,6 +284,8 @@ class FornaxPlanner(Planner):
         self.records.discard(cur)
         self.records -= k.visited
         self.records -= k.black
+        self.records -= k.blocked
+        self.records -= k.slope_cells
         for _, n in k.open_neighbors(cur):
             if n not in k.visited:
                 self.records.add(n)
@@ -223,9 +307,9 @@ class FornaxPlanner(Planner):
                     continue
                 blocked = 0
                 for d in range(4):
-                    n = step(c, d)
+                    n = k.neighbor(c, d)
                     w = k.wall(c, d)
-                    if w is True or n in k.black or n in self.virtual:
+                    if w is True or n in k.black or n in self.virtual or (w is False and not k.can_go(c, d)):
                         blocked += 1
                     elif w is None:
                         blocked = -9   # 壁が未確認の辺があるマスは判定しない
@@ -262,8 +346,8 @@ class FornaxPlanner(Planner):
         par = {rec: None}
         q = deque()
         for d in range(4):
-            n = step(rec, d)
-            if n in k.visited and n in nodes and k.wall(n, (d + 2) % 4) is False:
+            n = k.neighbor(rec, d)
+            if n in k.visited and n in nodes and k.can_go(n, (d + 2) % 4):
                 dist[n] = 1
                 par[n] = rec
                 q.append(n)

@@ -351,17 +351,26 @@ DriveOutcome Robot::drive(const DriveRequest &req)
     DBG("DRIVE %s %d tile(s) dir=%d start=(%.0f,%.0f) pos=(%.0f,%.0f) h=%.1f", req.reverse ? "reverse" : "forward",
         req.tiles, static_cast<int>(req.travel), req.start.x, req.start.y, loc_.x(), loc_.y(), loc_.heading());
 
+    bool rampAhead = false; // 急な坂かもしれない面へ向かっている
+
     // ---- 出発前に障害物を見る（止まってためた点群）----
     if (req.checkObstacles)
     {
         const scan::Scan &s = loc_.accumulated().empty() ? loc_.lastScan() : loc_.accumulated();
         const scan::Passage p = scan::analyzePassage(s, req.start, u);
-        DBG("DRIVE passage kind=%d lateral=%.0f points=%d", static_cast<int>(p.kind), p.lateralMm, p.obstaclePoints);
+        DBG("DRIVE passage kind=%d lateral=%.0f points=%d ramp=%d", static_cast<int>(p.kind), p.lateralMm,
+            p.obstaclePoints, p.rampAhead);
         if (p.kind == scan::Passage::Kind::Blocked || p.kind == scan::Passage::Kind::Wall)
         {
             out.kind = p.kind == scan::Passage::Kind::Wall ? DriveOutcome::Kind::Wall : DriveOutcome::Kind::Blocked;
             return out;
         }
+        if (p.rampAhead && !req.allowSlope)
+        {
+            out.kind = DriveOutcome::Kind::SlopeRefused;
+            return out;
+        }
+        rampAhead = p.rampAhead;
         if (p.kind == scan::Passage::Kind::Shift)
         {
             lateralTarget = travelSign * p.lateralMm;
@@ -474,21 +483,30 @@ DriveOutcome Robot::drive(const DriveRequest &req)
         }
 
         // ---- 走りながら障害物を見直す（LiDAR が 1 周するたび）----
-        if (req.checkObstacles && !slopeMode && !returning && along < kObstacleRecheckUntilMm &&
+        if (req.checkObstacles && !slopeMode && !returning && (along < kObstacleRecheckUntilMm || rampAhead) &&
             loc_.revolutionCount() != seenRevolution)
         {
             seenRevolution = loc_.revolutionCount();
             const scan::Passage p = scan::analyzePassage(loc_.lastScan(), req.start, u);
-            if (p.kind == scan::Passage::Kind::Blocked || p.kind == scan::Passage::Kind::Wall)
+            rampAhead = p.rampAhead;
+            const bool nearStart = along < kObstacleRecheckUntilMm; // これより先では、坂かもしれない面だけを見る
+            if (nearStart && (p.kind == scan::Passage::Kind::Blocked || p.kind == scan::Passage::Kind::Wall))
             {
                 DBG("DRIVE passage changed to %s while moving -> back", p.kind == scan::Passage::Kind::Wall ? "wall" : "blocked");
                 returning = true;
                 returnKind = p.kind == scan::Passage::Kind::Wall ? DriveOutcome::Kind::Wall : DriveOutcome::Kind::Blocked;
             }
-            else if (p.kind == scan::Passage::Kind::Shift)
+            else if (nearStart && p.kind == scan::Passage::Kind::Shift)
             {
                 lateralTarget = travelSign * p.lateralMm;
             }
+        }
+
+        if (!slopeMode && !returning && scan::rampTurnedOutObstacle(rampAhead, along, loc_.pitch()))
+        {
+            DBG("DRIVE no slope at along=%.0f. obstacle -> back", along);
+            returning = true;
+            returnKind = DriveOutcome::Kind::Blocked;
         }
 
         // ---- 床の色 ----

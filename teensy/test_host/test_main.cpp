@@ -1,5 +1,7 @@
 // PC で動かすテスト（Arduino を使わない core/ と Mapping ライブラリ）。
-// 実行: test_host/run_tests.ps1
+// 実行: test_host/run_tests.ps1（Windows）
+// Mac / Linux: リポジトリの一番上で
+//   c++ -std=c++17 -O2 -Imapping/src teensy/test_host/test_main.cpp teensy/src/core/*.cpp mapping/src/*.cpp -o /tmp/rescue_tests && /tmp/rescue_tests
 
 #include <array>
 #include <cstring>
@@ -53,6 +55,12 @@ const char *const kCorridorRows[] = {
     "+-+",
 };
 const char *const *const kCorridor[] = {kCorridorRows};
+
+// 南にも 5 タイル続く通路（近くに後ろの壁がない）
+const char *const kLongCorridorRows[] = {
+    "+-+", "| |", "+ +", "| |", "+ +", "|S|", "+ +", "| |", "+ +", "| |", "+ +", "| |", "+ +", "| |", "+ +", "| |", "+-+",
+};
+const char *const *const kLongCorridor[] = {kLongCorridorRows};
 
 const char *const kCorridorWallRows[] = {
     "+-+",
@@ -503,6 +511,225 @@ TEST(passage_obstacles)
 
     p = passageWithObstacle(0, 0, false, true); // 壁
     CHECK(p.kind == scan::Passage::Kind::Wall);
+}
+
+namespace
+{
+// 1 つ先のタイルから北へ 1 階分上る坂
+sim::SimWorld rampWorld(float angleDeg, bool wallBehind = true)
+{
+    sim::SimWorld s = simOf(wallBehind ? rcj_maze::sim::World(kCorridor, 1, 7) : rcj_maze::sim::World(kLongCorridor, 1, 17));
+    s.addRampNorth(cfg::kHalfTileMm, cfg::kFloorHeightMm / tanf(angleDeg * geom::kDegToRad), angleDeg);
+    return s;
+}
+
+scan::Passage passageOf(sim::SimWorld &s)
+{
+    scan::Scan &sc = scratchScan();
+    s.makeScan(sc, Vec2(), 0.0f, Vec2(), 0.0f);
+    return scan::analyzePassage(sc, Vec2(), Vec2(0.0f, 1.0f));
+}
+} // namespace
+
+// 急な坂は、LiDAR の高さの面が次のタイルの中に入ってくる（25 度なら中心から 386 mm 先）。障害物とまちがえない
+TEST(passage_steep_ramp)
+{
+    for (float deg : {10.0f, 15.0f, 20.0f, 22.0f, 23.0f, 25.0f, 27.0f, 30.0f, 33.0f, 35.0f})
+    {
+        sim::SimWorld s = rampWorld(deg);
+        const scan::Passage p = passageOf(s);
+        if (p.kind != scan::Passage::Kind::Clear)
+        {
+            std::printf("    %.0f deg: kind=%d\n", deg, static_cast<int>(p.kind));
+        }
+        CHECK(p.kind == scan::Passage::Kind::Clear);
+    }
+}
+
+// 向きや位置が少しずれていても、坂を障害物とまちがえない。手前にある障害物は見落とさない。
+// （ずれがなければ 35 度まで。10 mm 近く見えると、34 度からは面が kRampFaceMinMm より手前に入る）
+TEST(passage_steep_ramp_misaligned)
+{
+    scan::Scan &sc = scratchScan();
+    for (float deg = 15.0f; deg <= 33.0f; deg += 1.0f)
+    {
+        for (float headingError : {-2.0f, 0.0f, 2.0f})
+        {
+            for (float x : {-15.0f, 0.0f, 15.0f})
+            {
+                for (float yError : {-10.0f, 0.0f, 10.0f})
+                {
+                    sim::SimWorld s = rampWorld(deg);
+                    s.makeScan(sc, Vec2(x, 0.0f), 0.0f, Vec2(x, yError), headingError, 1);
+                    const scan::Passage p = scan::analyzePassage(sc, Vec2(), Vec2(0.0f, 1.0f));
+                    if (p.kind != scan::Passage::Kind::Clear)
+                    {
+                        std::printf("    %.0f deg, heading %.0f, x %.0f, y %.0f: kind=%d\n", deg, headingError, x, yError,
+                                    static_cast<int>(p.kind));
+                    }
+                    CHECK(p.kind == scan::Passage::Kind::Clear);
+                }
+            }
+        }
+    }
+
+    // 坂の手前の障害物（面の一部が隠れる）。真ん中なら通れない
+    sim::SimWorld s = rampWorld(25.0f);
+    s.addBox(-30.0f, 220.0f, 30.0f, 260.0f);
+    CHECK(passageOf(s).kind == scan::Passage::Kind::Blocked);
+
+    // 近すぎる面（36 度より急）は坂ではない
+    s = simOf(rcj_maze::sim::World(kCorridor, 1, 7));
+    s.addBox(-150.0f, 260.0f, 150.0f, 300.0f);
+    scan::Passage p = passageOf(s);
+    CHECK(p.kind == scan::Passage::Kind::Blocked);
+    CHECK(!p.rampAhead);
+
+    // 普通の行き止まりの奥の壁（444 mm 先）は、坂とも障害物ともみなさない
+    s = simOf(rcj_maze::sim::World(kCorridor, 1, 7));
+    s.addWall(0, 1, rcj_maze::NORTH);
+    p = passageOf(s);
+    CHECK(p.kind == scan::Passage::Kind::Clear);
+    CHECK(!p.rampAhead);
+}
+
+namespace
+{
+// Robot::drive() の「障害物を見て、坂に入るか戻るか」までを、仮想の迷路の中で動かす。
+// 走りながら LiDAR が 6 Hz で回り、位置の補正もかける
+struct Approach
+{
+    enum class Result
+    {
+        Slope,    // 坂に入った
+        Refused,  // 出発しなかった
+        Returned, // 途中で戻った
+        Arrived   // 平らなまま次のタイルに着いた
+    };
+    Result result = Result::Arrived;
+    float along = 0.0f; // そのときの本当の位置
+};
+
+Approach approach(sim::SimWorld &s, float halfWheelbaseMm)
+{
+    static loc::Localization l;
+    const Vec2 north(0.0f, 1.0f);
+    float y = 0.0f;
+    auto turnLidar = [&](const sim::Tilt &tilt) {
+        s.revolution(Vec2(0.0f, y), 0.0f, [&](float a, float range) { l.addLidarSample(a, range); }, 670, true, tilt);
+        l.endRevolution();
+    };
+
+    l.updateImu(0.0f, 0.0f);
+    l.reset(0.0f, 0.0f, 0.0f);
+    l.setCorrectionMode(loc::CorrectionMode::Full);
+    l.setStationary(true);
+    l.startAccumulating();
+    turnLidar(sim::Tilt());
+    turnLidar(sim::Tilt());
+    l.stopAccumulating();
+
+    Approach out;
+    scan::Passage p = scan::analyzePassage(l.accumulated(), Vec2(), north);
+    if (p.kind == scan::Passage::Kind::Blocked || p.kind == scan::Passage::Kind::Wall)
+    {
+        out.result = Approach::Result::Refused;
+        return out;
+    }
+    bool rampAhead = p.rampAhead;
+    l.setCorrectionMode(loc::CorrectionMode::Full, rcj_maze::NORTH);
+    l.setStationary(false);
+    slope::SlopeTracker tracker;
+    tracker.reset();
+
+    float v = 0.0f;
+    for (int tick = 1; l.y() < cfg::kTileMm; tick++)
+    {
+        // 10 ms 進む（床に沿って）
+        v = std::min(cfg::kDriveSpeedMmS, v + cfg::kDriveAccelMmS2 * 0.01f);
+        const float ds = v * 0.01f;
+        const sim::Tilt before = s.tiltAt(y, halfWheelbaseMm);
+        y += ds * cosf(before.pitchDeg * geom::kDegToRad);
+        const sim::Tilt tilt = s.tiltAt(y, halfWheelbaseMm);
+        l.updateImu(0.0f, tilt.pitchDeg);
+        l.updateOdometry(ds);
+        tracker.update(ds, tilt.pitchDeg, static_cast<uint32_t>(tick) * 10);
+        out.along = y;
+        if (tracker.entered())
+        {
+            out.result = Approach::Result::Slope;
+            return out;
+        }
+
+        if (tick % 17 == 0)
+        {
+            turnLidar(tilt);
+            const bool nearStart = l.y() < 120.0f; // Robot.cpp の kObstacleRecheckUntilMm
+            if (nearStart || rampAhead)
+            {
+                p = scan::analyzePassage(l.lastScan(), Vec2(), north);
+                rampAhead = p.rampAhead;
+                if (nearStart && (p.kind == scan::Passage::Kind::Blocked || p.kind == scan::Passage::Kind::Wall))
+                {
+                    out.result = Approach::Result::Returned;
+                    return out;
+                }
+            }
+        }
+        if (scan::rampTurnedOutObstacle(rampAhead, l.y(), l.pitch()))
+        {
+            out.result = Approach::Result::Returned;
+            return out;
+        }
+    }
+    return out;
+}
+} // namespace
+
+// 坂へ近づいて、傾きで坂に入ったと分かるまで
+TEST(approach_steep_ramp)
+{
+    for (float deg = 10.0f; deg <= 35.0f; deg += 1.0f)
+    {
+        for (float halfWheelbase : {45.0f, 55.0f, 65.0f})
+        {
+            for (bool wallBehind : {true, false}) // 後ろに壁がないと、坂の面に位置が引っぱられる
+            {
+                sim::SimWorld s = rampWorld(deg, wallBehind);
+                const Approach a = approach(s, halfWheelbase);
+                if (a.result != Approach::Result::Slope)
+                {
+                    std::printf("    %.0f deg, half wheelbase %.0f, wall behind %d: result=%d at %.0f mm\n", deg,
+                                halfWheelbase, wallBehind, static_cast<int>(a.result), a.along);
+                }
+                CHECK(a.result == Approach::Result::Slope);
+            }
+        }
+    }
+}
+
+// 坂に見えたが、横いっぱいの障害物だった: 前端が当たる前に止まれる所で戻る
+TEST(approach_full_width_obstacle)
+{
+    const float stopping = cfg::kDriveSpeedMmS * cfg::kDriveSpeedMmS / (2.0f * cfg::kDriveAccelMmS2);
+    for (float face = 260.0f; face <= 400.0f; face += 10.0f)
+    {
+        sim::SimWorld s = simOf(rcj_maze::sim::World(kCorridor, 1, 7));
+        s.addBox(-150.0f, face, 150.0f, face + 40.0f);
+        const Approach a = approach(s, 55.0f);
+        const bool ok = a.result == Approach::Result::Refused || a.result == Approach::Result::Returned;
+        if (!ok || a.along + stopping + cfg::kRobotHalfLengthMm > face)
+        {
+            std::printf("    face at %.0f: result=%d at %.0f mm\n", face, static_cast<int>(a.result), a.along);
+        }
+        CHECK(ok);
+        CHECK(a.along + stopping + cfg::kRobotHalfLengthMm <= face);
+    }
+
+    // 普通の行き止まりのタイルへは、そのまま着く
+    sim::SimWorld s = simOf(rcj_maze::sim::World(kCorridor, 1, 7));
+    s.addWall(0, 1, rcj_maze::NORTH);
+    CHECK(approach(s, 55.0f).result == Approach::Result::Arrived);
 }
 
 TEST(turn_clearance)

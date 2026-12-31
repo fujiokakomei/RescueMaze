@@ -180,7 +180,7 @@ Step MazeMapper::stepFrom(const FloorPosition &position, Direction dir) const
     const int index = indexOf(position);
     Step step;
     int toIndex = -1;
-    if (index < 0 || !tryStep(index, dir, step, toIndex))
+    if (index < 0 || !tryStep(index, dir, step, toIndex) || edgeFlag(index, dir, toIndex, kEdgeNoPass))
     {
         Step invalid;
         invalid.dir = dir;
@@ -197,6 +197,13 @@ bool MazeMapper::isUnexplored(const FloorPosition &position) const
     }
     const Cell *cell = findCell(position);
     return cell == nullptr || (!cell->visited && !cell->isBlack && !cell->isRed && !cell->slope && !cell->isBlocked);
+}
+
+bool MazeMapper::isNoPass(const FloorPosition &position, Direction dir) const
+{
+    const int index = indexOf(position);
+    const Step step = adjacent(position, dir);
+    return index >= 0 && step.valid && edgeFlag(index, dir, indexOf(step.to), kEdgeNoPass);
 }
 
 int MazeMapper::knownWall(const FloorPosition &position, Direction dir) const
@@ -235,6 +242,7 @@ int MazeMapper::findOrCreate(int floor, int x, int y)
     cell.x = static_cast<int8_t>(x);
     cell.y = static_cast<int8_t>(y);
     cell.floor = static_cast<int8_t>(floor);
+    edges_[cellCount_] = 0;
     return cellCount_++;
 }
 
@@ -341,6 +349,63 @@ void MazeMapper::markBlocked(int floor, int x, int y, bool value)
     if (Cell *cell = editableCell(floor, x, y, value))
     {
         cell->isBlocked = value;
+    }
+}
+
+// 辺の記録は両側のタイルに書く。片側のタイルがまだ地図になくても分かるように、どちらかにあればよい
+bool MazeMapper::edgeFlag(int fromIndex, Direction dir, int toIndex, int flag) const
+{
+    return ((edges_[fromIndex] >> (flag + dir)) & 1u) != 0 ||
+           (toIndex >= 0 && ((edges_[toIndex] >> (flag + opposite(dir))) & 1u) != 0);
+}
+
+void MazeMapper::setEdgeFlag(int fromIndex, Direction dir, int toIndex, int flag, bool value)
+{
+    const auto write = [&](int index, Direction side) {
+        const int bit = 1 << (flag + side);
+        edges_[index] = static_cast<uint8_t>(value ? edges_[index] | bit : edges_[index] & ~bit);
+    };
+    write(fromIndex, dir);
+    if (toIndex >= 0)
+    {
+        write(toIndex, opposite(dir));
+    }
+}
+
+void MazeMapper::markObstacle(const FloorPosition &from, Direction dir)
+{
+    const Step step = adjacent(from, dir);
+    if (!step.valid)
+    {
+        return;
+    }
+    const int fromIndex = indexOf(from);
+    const int toIndex = indexOf(step.to);
+    if (step.slope || (toIndex >= 0 && cells_[toIndex].visited))
+    {
+        if (fromIndex >= 0)
+        {
+            setEdgeFlag(fromIndex, dir, toIndex, kEdgeNoPass, true);
+        }
+        return;
+    }
+    markBlocked(step.to.floor, step.to.x, step.to.y);
+}
+
+void MazeMapper::markPassed(const FloorPosition &from, Direction dir)
+{
+    const Step step = adjacent(from, dir);
+    const int fromIndex = indexOf(from);
+    if (!step.valid || fromIndex < 0)
+    {
+        return;
+    }
+    const int toIndex = indexOf(step.to);
+    setEdgeFlag(fromIndex, dir, toIndex, kEdgeNoPass, false);
+    setEdgeFlag(fromIndex, dir, toIndex, kEdgePassed, true);
+    if (toIndex >= 0)
+    {
+        cells_[toIndex].isBlocked = 0;
     }
 }
 
@@ -508,7 +573,17 @@ int MazeMapper::plan(const FloorPosition &start, const FloorPosition *goal, Step
                 continue;
             }
 
-            const uint16_t nextCost = addCost(currentCost, stepCost(step, next));
+            uint16_t cost = stepCost(step, next);
+            if (edgeFlag(current, dir, next, kEdgeNoPass))
+            {
+                const bool passed = edgeFlag(current, dir, next, kEdgePassed);
+                if (!passed && goal == nullptr)
+                {
+                    continue; // 通れたことのない所の先は、探索しない
+                }
+                cost = passed ? kRetryCost : kNoPassCost;
+            }
+            const uint16_t nextCost = addCost(currentCost, cost);
             if (next >= 0 && cells_[next].visited)
             {
                 if ((searchState_[next] & kDone) == 0 && nextCost < cost_[next])

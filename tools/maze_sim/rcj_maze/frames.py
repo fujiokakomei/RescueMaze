@@ -1,4 +1,5 @@
-"""ロボットの地図座標(スタート基準)と、迷路の正解座標の変換。"""
+"""ロボットの地図座標(スタート基準)と、迷路の正解座標の変換。
+セルは (x, y, 階)。ロボットの階はスタートした階が 0、迷路の階は一番下が 0。"""
 import math
 
 from .config import TILE
@@ -16,22 +17,22 @@ def rot_cell(v, k):
 
 
 class Frame:
-    """ロボット座標 (スタート=(0,0), 正面=北) ⇔ 迷路座標。"""
+    """ロボット座標 (スタート=(0,0,0), 正面=北) ⇔ 迷路座標。"""
 
     def __init__(self, maze):
         self.start = maze.start
         self.k = maze.start_dir
 
     def cell_to_true(self, c):
-        x, y = rot_cell(c, self.k)
-        return (self.start[0] + x, self.start[1] + y)
+        x, y = rot_cell(c[:2], self.k)
+        return (self.start[0] + x, self.start[1] + y, self.start[2] + (c[2] if len(c) > 2 else 0))
 
     def dir_to_true(self, d):
         return (d + self.k) % 4
 
     def true_to_cell(self, c):
         x, y = rot_cell((c[0] - self.start[0], c[1] - self.start[1]), -self.k)
-        return (x, y)
+        return (x, y, (c[2] if len(c) > 2 else 0) - self.start[2])
 
     def point_to_true(self, x, y):
         """ロボット地図座標の点 [m] → 迷路ワールド座標 [m]。"""

@@ -406,7 +406,7 @@ void Mission::executeMove(const rcj_maze::SearchResult &next)
         return;
     case DriveOutcome::Kind::Blocked:
     case DriveOutcome::Kind::SlopeRefused:
-        map_.markBlocked(from.floor, nx, ny);
+        map_.markObstacle(from, dir);
         return;
     case DriveOutcome::Kind::Wall:
         map_.setWall(from.floor, from.x, from.y, dir, true);
@@ -456,7 +456,14 @@ void Mission::afterArrival(const rcj_maze::SearchResult &next, const FloorPositi
             DBG("BUMP passed %d tile(s) on the same floor (rise=%.0f)", tiles, out.riseMm);
             mapPassedTiles(from, dir, tiles);
         }
+        for (int i = 1; i < tiles; i++)
+        {
+            map_.markPassed(FloorPosition(from.floor, from.x + rcj_maze::deltaX(dir) * i,
+                                          from.y + rcj_maze::deltaY(dir) * i),
+                            dir);
+        }
     }
+    map_.markPassed(from, dir);
 
     moveWorldTo(arrived);
     pose_.floor = arrived.floor;

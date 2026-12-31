@@ -1,5 +1,5 @@
 """探索アルゴリズムの比較(マス単位・センサー完璧)。
-使い方: python bench.py [迷路の数] [幅] [高さ]
+使い方: python bench.py [迷路の数] [幅] [高さ] [階の数] [障害物の割合]
 """
 import statistics as st
 import sys
@@ -14,8 +14,8 @@ BASE = "右手法+最短(Explorer)"   # 今のロボットのファームウェ�
 
 
 def one(args):
-    seed, w, h = args
-    m = generate(w, h, loops=0.12, black=0.04, swamp=0.03, seed=seed)
+    seed, w, h, floors, obstacles = args
+    m = generate(w, h, loops=0.12, black=0.04, swamp=0.03, seed=seed, floors=floors, obstacles=obstacles)
     out = {}
     for name, P in VARIANTS.items():
         r = run_grid(m, P())
@@ -27,10 +27,13 @@ def main():
     n = int(sys.argv[1]) if len(sys.argv) > 1 else 200
     w = int(sys.argv[2]) if len(sys.argv) > 2 else 10
     h = int(sys.argv[3]) if len(sys.argv) > 3 else 8
+    floors = int(sys.argv[4]) if len(sys.argv) > 4 else 1
+    obstacles = float(sys.argv[5]) if len(sys.argv) > 5 else 0.0
     with ProcessPoolExecutor() as ex:
-        rows = list(ex.map(one, [(s, w, h) for s in range(n)]))
+        rows = list(ex.map(one, [(s, w, h, floors, obstacles) for s in range(n)]))
     base = [r[BASE][0] for r in rows]
-    print(f"迷路 {n} 個 ({w}x{h}, ループ12%, 黒4%, 沼3%)  基準 = {BASE}")
+    extra = (f", {floors}階" if floors > 1 else "") + (f", 障害物{obstacles:.0%}" if obstacles else "")
+    print(f"迷路 {n} 個 ({w}x{h}, ループ12%, 黒4%, 沼3%{extra})  基準 = {BASE}")
     print(f"{'方式':<30}{'平均時間':>8}{'中央値':>8}{'基準比':>8}{'勝率':>7}{'失敗':>5}{'保険':>6}")
     for name in VARIANTS:
         t = [r[name][0] for r in rows]

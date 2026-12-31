@@ -30,8 +30,9 @@ class Scan:
 
 
 # ---------------------------------------------------------------- 仮想 LiDAR
-def raycast(ox, oy, angles, boxes, rmax):
-    """原点 (ox, oy) から angles 方向に飛ばした光線が矩形群に最初に当たる距離と入射余弦。"""
+def raycast(ox, oy, angles, boxes, rmax, z=None):
+    """原点 (ox, oy) から angles 方向に飛ばした光線が矩形群に最初に当たる距離と入射余弦。
+    傾いた光線のときは z = (始点の高さ, 光線ごとの傾き, 矩形の下端の高さ, 上端の高さ) を渡す。"""
     dx = np.cos(angles)[:, None]
     dy = np.sin(angles)[:, None]
     if len(boxes) == 0:
@@ -59,6 +60,8 @@ def raycast(ox, oy, angles, boxes, rmax):
     tenter = np.maximum(tminx, tminy)
     texit = np.minimum(tmaxx, tmaxy)
     hit = (tenter <= texit) & (tenter > 1e-9)
+    if z is not None:
+        hit &= _height_ok(tenter, z)
     t = np.where(hit, tenter, np.inf)
     k = np.argmin(t, axis=1)
     r = t[np.arange(len(angles)), k]
@@ -69,25 +72,63 @@ def raycast(ox, oy, angles, boxes, rmax):
     return r, cosi
 
 
+def _height_ok(d, z):
+    """水平距離 d (光線, 物) で当たるとき、その高さが物の下端〜上端に入っているか。"""
+    z0, m, lo, hi = z
+    with np.errstate(invalid="ignore"):
+        h = z0 + np.where(np.isfinite(d), d, 0.0) * m[:, None]
+    return (h >= lo[None, :]) & (h <= hi[None, :])
+
+
+def raycast_round(ox, oy, angles, rounds, z=None):
+    """円柱 (x, y, 半径) の群に最初に当たる距離と入射余弦。z は raycast と同じ。"""
+    dx, dy = np.cos(angles)[:, None], np.sin(angles)[:, None]
+    ex, ey, rad = rounds[:, 0][None, :] - ox, rounds[:, 1][None, :] - oy, rounds[:, 2][None, :]
+    mid = ex * dx + ey * dy                        # 中心に一番近づくまでの距離
+    off2 = ex ** 2 + ey ** 2 - mid ** 2            # そのときの中心との距離の 2 乗
+    half = np.sqrt(np.maximum(rad ** 2 - off2, 0.0))
+    t = mid - half
+    hit = (off2 < rad ** 2) & (t > 1e-9)
+    if z is not None:
+        hit &= _height_ok(t, z)
+    t = np.where(hit, t, np.inf)
+    k = np.argmin(t, axis=1)
+    i = np.arange(len(angles))
+    return t[i, k], (half / rad)[i, k]
+
+
 class SimLidar:
     """回転しながら1点ずつ測る T-mini Plus を模擬する(移動中のスキャンの歪みも再現)。"""
 
     def __init__(self, boxes, cfg: LidarConfig, rng: np.random.Generator):
         self.boxes = boxes
+        self.scene = None       # scene.Scene を入れると、障害物・坂・階も見える(boxes は使わない)
         self.cfg = cfg
         self.rng = rng
         self.n = int(round(cfg.sample_rate / cfg.freq))
         self.phase = 0          # 次に測る点の番号
         self.t_next = 0.0
-        self._buf = []          # (angle, range, time)
+        self._buf = []          # 今の周の [(角度, 距離, 時刻) の配列, ...]
         self.last: Scan | None = None
 
     def set_boxes(self, boxes):
         self.boxes = boxes
 
-    def step(self, pose, t0, dt):
+    def _cast(self, mx, my, sens, th, z, pitch):
+        """センサー角 sens の光線の距離(センサーが測る、光線に沿った長さ)と入射余弦。"""
+        c = self.cfg
+        if self.scene is None:
+            return raycast(mx, my, th + c.mount_yaw + sens, self.boxes, c.range_max)
+        if pitch == 0.0:
+            return self.scene.cast(mx, my, z + c.mount_z, th + c.mount_yaw + sens, None, c.range_max)
+        from .scene import tilt_rays
+        az, m, q = tilt_rays(th, pitch, c.mount_yaw + sens)
+        r, cosi = self.scene.cast(mx, my, z + c.mount_z, az, m, c.range_max)
+        return r / q, cosi
+
+    def step(self, pose, t0, dt, z=0.0, pitch=0.0):
         """時刻 [t0, t0+dt) の間に測る点を、その間のロボット姿勢 pose で計算する。
-        1周終わったら Scan を返す。"""
+        z は床の高さ、pitch は前上がりの傾き。1周終わったら Scan を返す。"""
         c = self.cfg
         if self.t_next < t0:
             self.t_next = t0
@@ -103,19 +144,19 @@ class SimLidar:
         x, y, th = pose
         mx = x + c.mount_x * math.cos(th) - c.mount_y * math.sin(th)
         my = y + c.mount_x * math.sin(th) + c.mount_y * math.cos(th)
-        world = th + c.mount_yaw + sens
-        r, cosi = raycast(mx, my, world, self.boxes, c.range_max)
+        r, cosi = self._cast(mx, my, sens, th, z, pitch)
         r = r + self.rng.normal(0, 1, k) * (c.sigma_abs + c.sigma_rel * np.where(np.isfinite(r), r, 0))
         r = np.round(r * 1000) / 1000                       # 実機は 1mm 単位
         p_drop = c.dropout + c.grazing_dropout * (1 - cosi) ** 4
         r = np.where((self.rng.random(k) < p_drop) | (r < c.range_min) | ~np.isfinite(r), np.nan, r)
         out = None
-        for i in range(k):
-            self._buf.append((sens[i], r[i], times[i]))
-            if idx[i] == self.n - 1:
-                a, rr, tt = (np.array(v) for v in zip(*self._buf))
-                out = Scan(a, rr, tt, float(tt[-1]), freq=c.freq)
-                self._buf = []
+        new = np.vstack([sens, r, times])
+        end = int(np.argmax(idx == self.n - 1)) + 1 if idx.max() == self.n - 1 else 0
+        if end:                                             # この間に 1 周が終わった
+            a, rr, tt = np.hstack([*self._buf, new[:, :end]])
+            out = Scan(a, rr, tt, float(tt[-1]), freq=c.freq)
+            self._buf = []
+        self._buf.append(new[:, end:])
         self.phase = (self.phase + k) % self.n
         self.t_next += k / c.sample_rate
         if out is not None:
